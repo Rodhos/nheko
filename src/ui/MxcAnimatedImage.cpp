@@ -21,6 +21,22 @@
 void
 MxcAnimatedImage::startDownload()
 {
+    // Forget the previous event before any early return, otherwise a stale
+    // frame can stay visible when switching from an animation to an image.
+    pendingMovieStart_ = false;
+    if (buffer.isOpen()) {
+        movie.stop();
+        movie.setDevice(nullptr);
+        buffer.close();
+    }
+    setLoaded(false);
+    naturalSize_ = {};
+
+    if (animatable_) {
+        animatable_ = false;
+        emit animatableChanged();
+    }
+
     if (!room_)
         return;
     if (eventId_.isEmpty())
@@ -37,7 +53,8 @@ MxcAnimatedImage::startDownload()
 
     static const auto formats = QMovie::supportedFormats();
     animatable_               = formats.contains(mimeType.split('/').back());
-    animatableChanged();
+    if (animatable_)
+        emit animatableChanged();
 
     if (!animatable_)
         return;
@@ -68,9 +85,12 @@ MxcAnimatedImage::startDownload()
     QDir().mkpath(filename.path());
 
     QPointer<MxcAnimatedImage> self = this;
+    const QString requestedEventId = eventId_;
 
-    auto processBuffer = [this, mimeType, encryptionInfo, self](QIODevice &device) {
-        if (!self)
+    auto processBuffer = [this, mimeType, encryptionInfo, self, requestedEventId](
+                           QIODevice &device) {
+        // Ignore results for an image the user already navigated away from.
+        if (!self || self->eventId_ != requestedEventId)
             return;
 
         try {
