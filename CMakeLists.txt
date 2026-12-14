@@ -759,6 +759,7 @@ set(QML_SOURCES
     resources/qml/components/AdaptiveLayout.qml
     resources/qml/components/AdaptiveLayoutElement.qml
     resources/qml/components/AvatarListTile.qml
+    resources/qml/components/BlurhashImage.qml
     resources/qml/components/FlatButton.qml
     resources/qml/components/MainWindowDialog.qml
     resources/qml/components/NhekoTabButton.qml
@@ -1029,4 +1030,18 @@ if(UNIX AND NOT APPLE)
             COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake)
     endif()
 endif()
+
+#
+# Tests
+#
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Qt6 QUIET COMPONENTS Test)
+    if(TARGET Qt6::Test)
+        add_subdirectory(tests)
+    else()
+        message(WARNING "Qt6Test not found, tests are disabled")
+    endif()
+endif()
+
 # vim: tabstop=4 shiftwidth=4 expandtab

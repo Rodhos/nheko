@@ -202,14 +202,13 @@ AbstractButton {
         anchors.fill: parent
     }
 
-    Image {
+    BlurhashImage {
         id: blurhash_
 
-        source: blurhash ? ("image://blurhash/" + blurhash) : ("image://colorimage/:/icons/icons/ui/image-failed.svg?" + palette.buttonText)
-        asynchronous: true
-        fillMode: Image.PreserveAspectFit
-        sourceSize.width: blurhash ? parent.width * Screen.devicePixelRatio : Math.min(parent.width, parent.height)
-        sourceSize.height: blurhash ? parent.height * Screen.devicePixelRatio : Math.min(parent.width, parent.height)
+        blurhash: message.blurhash
+        fallbackSource: "image://colorimage/:/icons/icons/ui/image-failed.svg?" + palette.buttonText
+        sourceSize.width: blurhash_.usable ? parent.width * Screen.devicePixelRatio : Math.min(parent.width, parent.height)
+        sourceSize.height: blurhash_.usable ? parent.height * Screen.devicePixelRatio : Math.min(parent.width, parent.height)
 
         anchors.fill: parent
     }
