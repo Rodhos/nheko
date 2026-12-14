@@ -280,10 +280,12 @@ SingleImagePackModel::save()
 {
     if (roomid_.empty()) {
         http::client()->put_account_data(pack, [](mtx::http::RequestErr e) {
-            if (e)
-                ChatPage::instance()->showNotification(
-                  tr("Failed to update image pack: %1")
-                    .arg(QString::fromStdString(e->matrix_error.error)));
+            utils::runOnGuiThread([e] {
+                if (e)
+                    ChatPage::instance()->showNotification(
+                      tr("Failed to update image pack: %1")
+                        .arg(QString::fromStdString(e->matrix_error.error)));
+            });
         });
     } else {
         if (old_statekey_ != statekey_) {
@@ -295,12 +297,14 @@ SingleImagePackModel::save()
           statekey_,
           pack,
           [statekey = statekey_](const mtx::responses::EventId &, mtx::http::RequestErr e) {
-              if (e)
-                  ChatPage::instance()->showNotification(
-                    tr("Failed to update image pack: %1")
-                      .arg(QString::fromStdString(e->matrix_error.error)));
+              utils::runOnGuiThread([statekey, e] {
+                  if (e)
+                      ChatPage::instance()->showNotification(
+                        tr("Failed to update image pack: %1")
+                          .arg(QString::fromStdString(e->matrix_error.error)));
 
-              nhlog::net()->info("Uploaded image pack: %1", statekey);
+                  nhlog::net()->info("Uploaded image pack: %1", statekey);
+              });
           });
     }
 }
@@ -314,10 +318,12 @@ SingleImagePackModel::remove()
     if (roomid_.empty()) {
         http::client()->put_account_data(
           mtx::events::msc2545::ImagePack(), [](mtx::http::RequestErr e) {
-              if (e)
-                  ChatPage::instance()->showNotification(
-                    tr("Failed to update image pack: %1")
-                      .arg(QString::fromStdString(e->matrix_error.error)));
+              utils::runOnGuiThread([e] {
+                  if (e)
+                      ChatPage::instance()->showNotification(
+                        tr("Failed to update image pack: %1")
+                          .arg(QString::fromStdString(e->matrix_error.error)));
+              });
           });
         return;
     }
@@ -328,10 +334,12 @@ SingleImagePackModel::remove()
       old_statekey_,
       nlohmann::json::object(),
       [](const mtx::responses::EventId &, mtx::http::RequestErr e) {
-          if (e)
-              ChatPage::instance()->showNotification(
-                tr("Failed to delete old image pack: %1")
-                  .arg(QString::fromStdString(e->matrix_error.error)));
+          utils::runOnGuiThread([e] {
+              if (e)
+                  ChatPage::instance()->showNotification(
+                    tr("Failed to delete old image pack: %1")
+                      .arg(QString::fromStdString(e->matrix_error.error)));
+          });
       });
     old_statekey_ = statekey_;
 }
@@ -372,15 +380,17 @@ SingleImagePackModel::addStickers(QList<QUrl> files)
           filename,
           [self = QPointer<SingleImagePackModel>(this), basename, info](
             const mtx::responses::ContentURI &uri, mtx::http::RequestErr e) {
-              if (e) {
-                  ChatPage::instance()->showNotification(
-                    tr("Failed to upload image: %1")
-                      .arg(QString::fromStdString(e->matrix_error.error)));
-                  return;
-              }
+              utils::runOnGuiThread([self, uri, basename, info, e] {
+                  if (e) {
+                      ChatPage::instance()->showNotification(
+                        tr("Failed to upload image: %1")
+                          .arg(QString::fromStdString(e->matrix_error.error)));
+                      return;
+                  }
 
-              if (self)
-                  emit self->addImage(uri.content_uri, basename, info);
+                  if (self)
+                      emit self->addImage(uri.content_uri, basename, info);
+              });
           });
     }
 }
@@ -401,17 +411,19 @@ SingleImagePackModel::setAvatar(QUrl f)
       bytes.toStdString(),
       QMimeDatabase().mimeTypeForFile(f.toLocalFile()).name().toStdString(),
       filename,
-      [self = QPointer<SingleImagePackModel>(this), filename](const mtx::responses::ContentURI &uri,
-                                                              mtx::http::RequestErr e) {
-          if (e) {
-              ChatPage::instance()->showNotification(
-                tr("Failed to upload image: %1")
-                  .arg(QString::fromStdString(e->matrix_error.error)));
-              return;
-          }
+      [self = QPointer<SingleImagePackModel>(this)](const mtx::responses::ContentURI &uri,
+                                                    mtx::http::RequestErr e) {
+          utils::runOnGuiThread([self, uri, e] {
+              if (e) {
+                  ChatPage::instance()->showNotification(
+                    tr("Failed to upload image: %1")
+                      .arg(QString::fromStdString(e->matrix_error.error)));
+                  return;
+              }
 
-          if (self)
-              emit self->avatarUploaded(QString::fromStdString(uri.content_uri));
+              if (self)
+                  emit self->avatarUploaded(QString::fromStdString(uri.content_uri));
+          });
       });
 }
 

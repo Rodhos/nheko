@@ -4,20 +4,11 @@
 
 #pragma once
 
-#include <QObject>
 #include <QPixmap>
 
 #include <functional>
 
 using AvatarCallback = std::function<void(QPixmap)>;
-
-class AvatarProxy final : public QObject
-{
-    Q_OBJECT
-
-signals:
-    void avatarDownloaded(QPixmap pm);
-};
 
 namespace AvatarProvider {
 void

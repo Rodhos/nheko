@@ -881,16 +881,20 @@ EventStore::get(const std::string &id,
                                        id        = index.id](
                                         const mtx::events::collections::TimelineEvents &timeline,
                                         mtx::http::RequestErr err) {
-                                          if (err) {
-                                              nhlog::net()->error(
-                                                "Failed to retrieve event with id {}, which was "
-                                                "requested to show the replyTo for event {}",
-                                                id,
-                                                relatedTo);
-                                              return;
-                                          }
-                                          if (self)
-                                              emit self->eventFetched(id, relatedTo, timeline);
+                                          utils::runOnGuiThread(
+                                            [self, relatedTo, id, timeline, err] {
+                                                if (err) {
+                                                    nhlog::net()->error(
+                                                      "Failed to retrieve event with id {}, which "
+                                                      "was requested to show the replyTo for event "
+                                                      "{}",
+                                                      id,
+                                                      relatedTo);
+                                                    return;
+                                                }
+                                                if (self)
+                                                    emit self->eventFetched(id, relatedTo, timeline);
+                                            });
                                       });
             return nullptr;
         }
@@ -968,26 +972,28 @@ EventStore::fetchMore()
       opts,
       [self = QPointer<EventStore>(this), opts](const mtx::responses::Messages &res,
                                                 mtx::http::RequestErr err) {
-          if (cache::client()->previousBatchToken(opts.room_id) != opts.from) {
-              nhlog::net()->warn("Cache cleared while fetching more messages, dropping "
-                                 "/messages response");
-              if (self)
-                  emit self->fetchedMore();
-              return;
-          }
-          if (err) {
-              nhlog::net()->error("failed to call /messages ({}): {} - {} - {}",
-                                  opts.room_id,
-                                  mtx::errors::to_string(err->matrix_error.errcode),
-                                  err->matrix_error.error,
-                                  err->parse_error);
-              if (self)
-                  emit self->fetchedMore();
-              return;
-          }
+          utils::runOnGuiThread([self, opts, res, err]() mutable {
+              if (cache::client()->previousBatchToken(opts.room_id) != opts.from) {
+                  nhlog::net()->warn("Cache cleared while fetching more messages, dropping "
+                                     "/messages response");
+                  if (self)
+                      emit self->fetchedMore();
+                  return;
+              }
+              if (err) {
+                  nhlog::net()->error("failed to call /messages ({}): {} - {} - {}",
+                                      opts.room_id,
+                                      mtx::errors::to_string(err->matrix_error.errcode),
+                                      err->matrix_error.error,
+                                      err->parse_error);
+                  if (self)
+                      emit self->fetchedMore();
+                  return;
+              }
 
-          if (self)
-              emit self->oldMessagesRetrieved(std::move(res));
+              if (self)
+                  emit self->oldMessagesRetrieved(std::move(res));
+          });
       });
 }
 

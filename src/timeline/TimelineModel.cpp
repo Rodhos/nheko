@@ -1601,28 +1601,27 @@ TimelineModel::redactEvent(const QString &id, const QString &reason)
           id.toStdString(),
           [self = QPointer<TimelineModel>(this), id, reason](const mtx::responses::EventId &,
                                                              mtx::http::RequestErr err) {
-              if (err) {
-                  if (err->status_code == 429 && err->matrix_error.retry_after.count() != 0) {
-                      ChatPage::instance()->callFunctionOnGuiThread(
-                        [self, id, reason, interval = err->matrix_error.retry_after] {
-                            if (!self)
-                                return;
-                            QTimer::singleShot(interval * 2, self, [self, id, reason]() {
-                                if (self)
-                                    self->redactEvent(id, reason);
-                            });
-                        });
+              utils::runOnGuiThread([self, id, reason, err] {
+                  if (err) {
+                      if (err->status_code == 429 && err->matrix_error.retry_after.count() != 0) {
+                          QTimer::singleShot(err->matrix_error.retry_after * 2,
+                                             self.data(),
+                                             [self, id, reason] {
+                                                 if (self)
+                                                     self->redactEvent(id, reason);
+                                             });
+                          return;
+                      }
+                      if (self)
+                          emit self->redactionFailed(
+                            tr("Message redaction failed: %1")
+                              .arg(QString::fromStdString(err->matrix_error.error)));
                       return;
                   }
-                  if (self)
-                      emit self->redactionFailed(
-                        tr("Message redaction failed: %1")
-                          .arg(QString::fromStdString(err->matrix_error.error)));
-                  return;
-              }
 
-              if (self)
-                  emit self->dataAtIdChanged(id);
+                  if (self)
+                      emit self->dataAtIdChanged(id);
+              });
           },
           reason.toStdString());
 
@@ -1634,16 +1633,18 @@ TimelineModel::redactEvent(const QString &id, const QString &reason)
               id_,
               [self = QPointer<TimelineModel>(this), id](const mtx::responses::EventId &,
                                                          mtx::http::RequestErr err) {
-                  if (err) {
-                      if (self)
-                          emit self->redactionFailed(
-                            tr("Message redaction failed: %1")
-                              .arg(QString::fromStdString(err->matrix_error.error)));
-                      return;
-                  }
+                  utils::runOnGuiThread([self, id, err] {
+                      if (err) {
+                          if (self)
+                              emit self->redactionFailed(
+                                tr("Message redaction failed: %1")
+                                  .arg(QString::fromStdString(err->matrix_error.error)));
+                          return;
+                      }
 
-                  if (self)
-                      emit self->dataAtIdChanged(id);
+                      if (self)
+                          emit self->dataAtIdChanged(id);
+                  });
               },
               reason.toStdString());
         }
@@ -2198,21 +2199,23 @@ TimelineModel::cacheMedia(const QString &eventId,
 
               file.write(QByteArray(temp.data(), (int)temp.size()));
               file.close();
-
-              if (callback) {
-                  callback(filename.filePath());
-              }
           } catch (const std::exception &e) {
               nhlog::ui()->warn("Error while saving file to: {}", e.what());
           }
 
-          if (!self)
-              return;
+          utils::runOnGuiThread([self, callback, mxcUrl, path = filename.filePath()] {
+              if (callback) {
+                  callback(path);
+              }
+
+              if (!self)
+                  return;
 #if defined(Q_OS_WIN)
-          emit self->mediaCached(mxcUrl, filename.filePath());
+              emit self->mediaCached(mxcUrl, path);
 #else
-          emit self->mediaCached(mxcUrl, "file://" + filename.filePath());
+              emit self->mediaCached(mxcUrl, "file://" + path);
 #endif
+          });
       });
 }
 
@@ -3274,13 +3277,15 @@ TimelineModel::resetState()
       room_id_.toStdString(),
       [self = QPointer<TimelineModel>(this)](const mtx::responses::StateEvents &events_,
                                              mtx::http::RequestErr e) {
-          if (e) {
-              nhlog::net()->error("Failed to retrieve current room state: {}", *e);
-              return;
-          }
+          utils::runOnGuiThread([self, events_, e] {
+              if (e) {
+                  nhlog::net()->error("Failed to retrieve current room state: {}", *e);
+                  return;
+              }
 
-          if (self)
-              emit self->newState(events_);
+              if (self)
+                  emit self->newState(events_);
+          });
       });
 }
 

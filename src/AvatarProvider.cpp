@@ -2,14 +2,13 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <QBuffer>
 #include <QPixmapCache>
 #include <QPointer>
-#include <memory>
 
 #include "AvatarProvider.h"
 #include "Cache.h"
 #include "MxcImageProvider.h"
+#include "Utils.h"
 
 static QPixmapCache avatar_cache;
 
@@ -30,31 +29,24 @@ resolve(QString avatarUrl, int size, QObject *receiver, AvatarCallback callback)
         return;
     }
 
-    MxcImageProvider::download(avatarUrl.remove(QStringLiteral("mxc://")),
-                               QSize(size, size),
-                               [callback, cacheKey, recv = QPointer<QObject>(receiver)](
-                                 QString, QSize, QImage img, QString) {
-                                   if (!recv)
-                                       return;
+    MxcImageProvider::download(
+      avatarUrl.remove(QStringLiteral("mxc://")),
+      QSize(size, size),
+      [callback, cacheKey, recv = QPointer<QObject>(receiver)](
+        QString, QSize, QImage img, QString) {
+          utils::runOnGuiThread([callback, cacheKey, recv, img = std::move(img)] {
+              if (!recv)
+                  return;
 
-                                   auto proxy = std::make_shared<AvatarProxy>();
-                                   QObject::connect(proxy.get(),
-                                                    &AvatarProxy::avatarDownloaded,
-                                                    recv,
-                                                    [callback, cacheKey](QPixmap pm) {
-                                                        if (!pm.isNull())
-                                                            avatar_cache.insert(cacheKey, pm);
-                                                        callback(pm);
-                                                    });
+              QPixmap pm;
+              if (!img.isNull())
+                  pm = QPixmap::fromImage(std::move(img));
 
-                                   if (img.isNull()) {
-                                       emit proxy->avatarDownloaded(QPixmap{});
-                                       return;
-                                   }
-
-                                   auto pm = QPixmap::fromImage(std::move(img));
-                                   emit proxy->avatarDownloaded(pm);
-                               });
+              if (!pm.isNull())
+                  avatar_cache.insert(cacheKey, pm);
+              callback(pm);
+          });
+      });
 }
 
 void
@@ -69,5 +61,3 @@ resolve(const QString &room_id,
     resolve(std::move(avatarUrl), size, receiver, callback);
 }
 }
-
-#include "moc_AvatarProvider.cpp"

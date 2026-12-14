@@ -400,7 +400,8 @@ TimelineViewManager::copyImage(const QString &mxcUrl) const
 
           try {
               auto img = utils::readImage(QByteArray(data.data(), (qsizetype)data.size()));
-              QGuiApplication::clipboard()->setImage(img);
+              utils::runOnGuiThread(
+                [img = std::move(img)] { QGuiApplication::clipboard()->setImage(img); });
 
               return;
           } catch (const std::exception &e) {
@@ -577,28 +578,30 @@ TimelineViewManager::forwardMessageToRoom(mtx::events::collections::TimelineEven
                         return;
                     }
 
-                    std::visit(
-                      [this, roomId, url = res.content_uri](auto ev) {
-                          using namespace mtx::events;
-                          if constexpr (EventType::RoomMessage ==
-                                          message_content_to_type<decltype(ev.content)> ||
-                                        EventType::Sticker ==
-                                          message_content_to_type<decltype(ev.content)>) {
-                              if constexpr (messageWithFileAndUrl(ev)) {
-                                  ev.content.relations.relations.clear();
-                                  ev.content.file.reset();
-                                  ev.content.url = url;
-                              }
+                    utils::runOnGuiThread([this, roomId, ev, url = res.content_uri] {
+                        std::visit(
+                          [this, roomId, url](auto ev) {
+                              using namespace mtx::events;
+                              if constexpr (EventType::RoomMessage ==
+                                              message_content_to_type<decltype(ev.content)> ||
+                                            EventType::Sticker ==
+                                              message_content_to_type<decltype(ev.content)>) {
+                                  if constexpr (messageWithFileAndUrl(ev)) {
+                                      ev.content.relations.relations.clear();
+                                      ev.content.file.reset();
+                                      ev.content.url = url;
+                                  }
 
-                              if (auto room = rooms_->getRoomById(roomId)) {
-                                  removeReplyFallback(ev);
-                                  ev.content.relations.relations.clear();
-                                  room->sendMessageEvent(ev.content,
-                                                         mtx::events::EventType::RoomMessage);
+                                  if (auto room = rooms_->getRoomById(roomId)) {
+                                      removeReplyFallback(ev);
+                                      ev.content.relations.relations.clear();
+                                      room->sendMessageEvent(ev.content,
+                                                             mtx::events::EventType::RoomMessage);
+                                  }
                               }
-                          }
-                      },
-                      ev);
+                          },
+                          ev);
+                    });
                 });
 
               return;
