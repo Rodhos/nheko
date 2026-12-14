@@ -8,6 +8,7 @@
 #include <QMovie>
 #include <QObject>
 #include <QQuickItem>
+#include <QTimer>
 
 class TimelineModel;
 
@@ -28,6 +29,9 @@ public:
         connect(this, &MxcAnimatedImage::eventIdChanged, &MxcAnimatedImage::startDownload);
         connect(this, &MxcAnimatedImage::roomChanged, &MxcAnimatedImage::startDownload);
         connect(&movie, &QMovie::frameChanged, this, &MxcAnimatedImage::newFrame);
+        movieStartTimer_.setSingleShot(true);
+        movieStartTimer_.setInterval(1000);
+        connect(&movieStartTimer_, &QTimer::timeout, this, [this] { startMovie(true); });
         setFlag(QQuickItem::ItemHasContents);
         setFlag(QQuickItem::ItemObservesViewport);
         // setAcceptHoverEvents(true);
@@ -102,6 +106,7 @@ private:
     QByteArray movieMimeType_;
     QBuffer buffer;
     QMovie movie;
+    QTimer movieStartTimer_;
     QSize naturalSize_;
     int currentFrame = 0;
     bool imageDirty  = true;

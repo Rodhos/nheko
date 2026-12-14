@@ -24,6 +24,7 @@ MxcAnimatedImage::startDownload()
 {
     // Forget the previous event before any early return, otherwise a stale
     // frame can stay visible when switching from an animation to an image.
+    movieStartTimer_.stop();
     pendingMovieStart_ = false;
     if (buffer.isOpen()) {
         movie.stop();
@@ -131,21 +132,19 @@ MxcAnimatedImage::startDownload()
               self->buffer.open(QIODevice::ReadOnly);
               self->buffer.reset();
 
+              self->movieStartTimer_.stop();
               self->movieMimeType_     = mimeType;
               self->pendingMovieStart_ = true;
               // Wait for the item geometry before handing the buffer to QMovie. If it
               // is still unlaid out, QMovie would decode the first frame at the
               // natural resolution, which can be tens of MB for single-frame images.
-              QTimer::singleShot(0, self.data(), [self] {
-                  if (self)
+              QTimer::singleShot(0, self.data(), [self, requestedEventId] {
+                  if (self && self->eventId_ == requestedEventId)
                       self->startMovie();
               });
               // Safety net: if the item never gets a size, start anyway rather than
               // leaving the image invisible forever.
-              QTimer::singleShot(1000, self.data(), [self] {
-                  if (self)
-                      self->startMovie(true);
-              });
+              self->movieStartTimer_.start();
           });
     };
 
@@ -192,6 +191,8 @@ MxcAnimatedImage::startDownload()
 void
 MxcAnimatedImage::startMovie(bool force)
 {
+    movieStartTimer_.stop();
+
     if (!pendingMovieStart_ || !buffer.isOpen())
         return;
 
@@ -211,11 +212,21 @@ MxcAnimatedImage::startMovie(bool force)
     // QImageReader could not report the natural size.
     const auto frameCount = movie.frameCount();
 
-    if (width() >= 1. && height() >= 1.) {
-        const auto sourceSize =
-          naturalSize_.isValid() ? naturalSize_ : movie.frameRect().size();
-        if (sourceSize.isValid())
-            movie.setScaledSize(sourceSize.scaled(this->size().toSize(), Qt::KeepAspectRatio));
+    const auto sourceSize = naturalSize_.isValid() ? naturalSize_ : movie.frameRect().size();
+    if (sourceSize.isValid()) {
+        if (width() >= 1. && height() >= 1.) {
+            movie.setScaledSize(
+              sourceSize.scaled(this->size().toSize(), Qt::KeepAspectRatio));
+        } else {
+            // Bound the decoded frame when falling back without layout geometry.
+            static constexpr QSize maxFallbackSize(1920, 1080);
+            const auto targetSize =
+              (sourceSize.width() > maxFallbackSize.width() ||
+               sourceSize.height() > maxFallbackSize.height())
+                ? sourceSize.scaled(maxFallbackSize, Qt::KeepAspectRatio)
+                : sourceSize;
+            movie.setScaledSize(targetSize);
+        }
     }
 
     const auto frameSize = movie.scaledSize().isValid()
