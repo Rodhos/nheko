@@ -151,7 +151,7 @@ Pane {
             var component = Qt.createComponent("qrc:/resources/qml/dialogs/LogoutDialog.qml");
             if (component.status == Component.Ready) {
                 var dialog = component.createObject(timelineRoot);
-                dialog.open();
+                dialog.show();
                 destroyOnClose(dialog);
             } else {
                 console.error("Failed to create component: " + component.errorString());
