@@ -155,18 +155,23 @@ EventStore::EventStore(std::string room_id, QObject *)
                         if (!self)
                             return;
 
-                        emit self->messageSent(txn_id, event_id.event_id.to_string());
-                        if constexpr (std::is_same_v<decltype(e.content),
-                                                     mtx::events::msg::Encrypted>) {
-                            auto event = self->decryptEvent({self->room_id_, e.event_id}, e);
-                            if (event->event) {
-                                if (auto dec = std::get_if<mtx::events::RoomEvent<
-                                      mtx::events::msg::KeyVerificationRequest>>(
-                                      &event->event.value())) {
-                                    emit self->updateFlowEventId(event_id.event_id.to_string());
+                        utils::runOnGuiThread([self, txn_id, e, event_id] {
+                            if (!self)
+                                return;
+
+                            emit self->messageSent(txn_id, event_id.event_id.to_string());
+                            if constexpr (std::is_same_v<decltype(e.content),
+                                                         mtx::events::msg::Encrypted>) {
+                                auto event = self->decryptEvent({self->room_id_, e.event_id}, e);
+                                if (event->event) {
+                                    if (auto dec = std::get_if<mtx::events::RoomEvent<
+                                          mtx::events::msg::KeyVerificationRequest>>(
+                                          &event->event.value())) {
+                                        emit self->updateFlowEventId(event_id.event_id.to_string());
+                                    }
                                 }
                             }
-                        }
+                        });
                     });
           },
           event.value());

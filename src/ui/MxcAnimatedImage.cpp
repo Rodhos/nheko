@@ -16,6 +16,7 @@
 #include "EventAccessors.h"
 #include "Logging.h"
 #include "MatrixClient.h"
+#include "Utils.h"
 #include "timeline/TimelineModel.h"
 
 void
@@ -87,50 +88,65 @@ MxcAnimatedImage::startDownload()
     QPointer<MxcAnimatedImage> self = this;
     const QString requestedEventId = eventId_;
 
-    auto processBuffer = [this, mimeType, encryptionInfo, self, requestedEventId](
-                           QIODevice &device) {
-        // Ignore results for an image the user already navigated away from.
-        if (!self || self->eventId_ != requestedEventId)
-            return;
-
+    auto processBuffer = [self, requestedEventId, mimeType, encryptionInfo](QIODevice &device) {
+        // Only touch locals here: for downloads this runs on the network thread,
+        // while the item can be destroyed on the GUI thread at any time.
+        QByteArray data;
+        QSize naturalSize;
         try {
-            pendingMovieStart_ = false;
-            if (buffer.isOpen()) {
-                movie.stop();
-                movie.setDevice(nullptr);
-                buffer.close();
-            }
-            setLoaded(false);
-            naturalSize_ = {};
-
             if (encryptionInfo) {
                 QByteArray ba = device.readAll();
                 std::string temp(ba.constData(), ba.size());
                 temp =
                   mtx::crypto::to_string(mtx::crypto::decrypt_file(temp, encryptionInfo.value()));
-                buffer.setData(temp.data(), static_cast<int>(temp.size()));
+                data = QByteArray(temp.data(), static_cast<int>(temp.size()));
             } else {
-                buffer.setData(device.readAll());
+                data = device.readAll();
             }
-            buffer.open(QIODevice::ReadOnly);
-            buffer.reset();
 
-            QImageReader reader(&buffer);
-            naturalSize_ = reader.size();
-            buffer.reset();
+            QBuffer localBuffer(&data);
+            localBuffer.open(QIODevice::ReadOnly);
+            QImageReader reader(&localBuffer);
+            naturalSize = reader.size();
         } catch (const std::exception &e) {
             nhlog::net()->error("Failed to setup animated image buffer: {}", e.what());
         }
 
-        movieMimeType_     = mimeType;
-        pendingMovieStart_ = true;
-        // Wait for the item geometry before handing the buffer to QMovie. If it
-        // is still unlaid out, QMovie would decode the first frame at the
-        // natural resolution, which can be tens of MB for single-frame images.
-        QTimer::singleShot(0, this, [this] { startMovie(); });
-        // Safety net: if the item never gets a size, start anyway rather than
-        // leaving the image invisible forever.
-        QTimer::singleShot(1000, this, [this] { startMovie(true); });
+        utils::runOnGuiThread(
+          [self, requestedEventId, mimeType, data = std::move(data), naturalSize] {
+              // The item is destroyed on the GUI thread, so this check cannot race.
+              if (!self || self->eventId_ != requestedEventId)
+                  return;
+
+              self->pendingMovieStart_ = false;
+              if (self->buffer.isOpen()) {
+                  self->movie.stop();
+                  self->movie.setDevice(nullptr);
+                  self->buffer.close();
+              }
+              self->setLoaded(false);
+              self->naturalSize_ = naturalSize;
+
+              self->buffer.setData(data);
+              self->buffer.open(QIODevice::ReadOnly);
+              self->buffer.reset();
+
+              self->movieMimeType_     = mimeType;
+              self->pendingMovieStart_ = true;
+              // Wait for the item geometry before handing the buffer to QMovie. If it
+              // is still unlaid out, QMovie would decode the first frame at the
+              // natural resolution, which can be tens of MB for single-frame images.
+              QTimer::singleShot(0, self.data(), [self] {
+                  if (self)
+                      self->startMovie();
+              });
+              // Safety net: if the item never gets a size, start anyway rather than
+              // leaving the image invisible forever.
+              QTimer::singleShot(1000, self.data(), [self] {
+                  if (self)
+                      self->startMovie(true);
+              });
+          });
     };
 
     if (filename.isReadable()) {

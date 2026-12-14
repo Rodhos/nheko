@@ -8,6 +8,7 @@
 #include <QDateTime>
 #include <QPixmap>
 #include <QSize>
+#include <functional>
 #include <mtx/events.hpp>
 
 namespace mtx::events::collections {
@@ -219,4 +220,8 @@ parseMatrixUri(QString uri);
 
 void
 markFileAsFromWeb(const QString &file);
+
+//! Runs f in the GUI thread. Safe to call from any thread.
+void
+runOnGuiThread(std::function<void()> f);
 }

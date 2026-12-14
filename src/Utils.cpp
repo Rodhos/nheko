@@ -12,10 +12,12 @@
 #include <QApplication>
 #include <QBuffer>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImageReader>
+#include <QMetaObject>
 #include <QProcessEnvironment>
 #include <QRandomGenerator64>
 #include <QScreen>
@@ -23,6 +25,7 @@
 #include <QStringBuilder>
 #include <QTextBoundaryFinder>
 #include <QTextDocument>
+#include <QThread>
 #include <QTimer>
 #include <QWindow>
 #include <QXmlStreamReader>
@@ -2291,4 +2294,18 @@ utils::markFileAsFromWeb(const QString &path [[maybe_unused]])
     file.write("[ZoneTransfer]\nZoneId=3");
     file.close();
 #endif
+}
+
+void
+utils::runOnGuiThread(std::function<void()> f)
+{
+    auto *app = QCoreApplication::instance();
+    if (!app || QThread::currentThread() == app->thread()) {
+        f();
+        return;
+    }
+
+    // The application object outlives all other QObjects, so posting to it
+    // stays safe even if the original receiver is destroyed in the meantime.
+    QMetaObject::invokeMethod(app, std::move(f), Qt::QueuedConnection);
 }
