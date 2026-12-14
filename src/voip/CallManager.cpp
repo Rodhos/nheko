@@ -10,6 +10,7 @@
 
 #include <QAudioOutput>
 #include <QGuiApplication>
+#include <QPointer>
 #include <QUrl>
 
 #include "Cache.h"
@@ -844,13 +845,18 @@ CallManager::refreshTurnServer()
 void
 CallManager::retrieveTurnServer()
 {
+    QPointer<CallManager> self = this;
     http::client()->get_turn_server(
-      [this](const mtx::responses::TurnServer &res, mtx::http::RequestErr err) {
-          if (err) {
-              turnServerTimer_.setInterval(5000);
-              return;
-          }
-          emit turnServerRetrieved(res);
+      [self](const mtx::responses::TurnServer &res, mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, res, err] {
+              if (!self)
+                  return;
+              if (err) {
+                  self->turnServerTimer_.setInterval(5000);
+                  return;
+              }
+              emit self->turnServerRetrieved(res);
+          });
       });
 }
 
