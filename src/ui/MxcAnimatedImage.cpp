@@ -14,6 +14,7 @@
 #include "EventAccessors.h"
 #include "Logging.h"
 #include "MatrixClient.h"
+#include "Utils.h"
 #include "timeline/TimelineModel.h"
 
 void
@@ -67,51 +68,62 @@ MxcAnimatedImage::startDownload()
 
     QPointer<MxcAnimatedImage> self = this;
 
-    auto processBuffer = [this, mimeType, encryptionInfo, self](QIODevice &device) {
-        if (!self)
-            return;
-
+    auto processBuffer = [self, mimeType, encryptionInfo](QIODevice &device) {
+        // Only touch locals here: for downloads this runs on the network thread,
+        // while the item can be destroyed on the GUI thread at any time.
+        QByteArray data;
         try {
-            if (buffer.isOpen()) {
-                movie.stop();
-                movie.setDevice(nullptr);
-                buffer.close();
-            }
-
             if (encryptionInfo) {
                 QByteArray ba = device.readAll();
                 std::string temp(ba.constData(), ba.size());
                 temp =
                   mtx::crypto::to_string(mtx::crypto::decrypt_file(temp, encryptionInfo.value()));
-                buffer.setData(temp.data(), static_cast<int>(temp.size()));
+                data = QByteArray(temp.data(), static_cast<int>(temp.size()));
             } else {
-                buffer.setData(device.readAll());
+                data = device.readAll();
             }
-            buffer.open(QIODevice::ReadOnly);
-            buffer.reset();
         } catch (const std::exception &e) {
             nhlog::net()->error("Failed to setup animated image buffer: {}", e.what());
         }
 
-        QTimer::singleShot(0, this, [this, mimeType] {
-            nhlog::ui()->info(
-              "Playing movie with size: {}, {}", buffer.bytesAvailable(), buffer.isOpen());
-            movie.setFormat(mimeType);
-            movie.setDevice(&buffer);
+        utils::runOnGuiThread([self, mimeType, data = std::move(data)] {
+            // The item is destroyed on the GUI thread, so this check cannot race.
+            if (!self)
+                return;
 
-            if (height() != 0 && width() != 0)
-                movie.setScaledSize(this->size().toSize());
-            if (buffer.bytesAvailable() <
-                4LL * 1024 * 1024 * 1024) // cache images smaller than 4MB in RAM
-                movie.setCacheMode(QMovie::CacheAll);
-            if (play_ && movie.frameCount() > 1)
-                movie.start();
-            else {
-                movie.jumpToFrame(0);
-                movie.setPaused(true);
+            if (self->buffer.isOpen()) {
+                self->movie.stop();
+                self->movie.setDevice(nullptr);
+                self->buffer.close();
             }
-            emit loadedChanged();
-            update();
+            self->buffer.setData(data);
+            self->buffer.open(QIODevice::ReadOnly);
+            self->buffer.reset();
+
+            QTimer::singleShot(0, self.data(), [self, mimeType] {
+                if (!self)
+                    return;
+
+                nhlog::ui()->info("Playing movie with size: {}, {}",
+                                  self->buffer.bytesAvailable(),
+                                  self->buffer.isOpen());
+                self->movie.setFormat(mimeType);
+                self->movie.setDevice(&self->buffer);
+
+                if (self->height() != 0 && self->width() != 0)
+                    self->movie.setScaledSize(self->size().toSize());
+                if (self->buffer.bytesAvailable() <
+                    4LL * 1024 * 1024 * 1024) // cache images smaller than 4MB in RAM
+                    self->movie.setCacheMode(QMovie::CacheAll);
+                if (self->play_ && self->movie.frameCount() > 1)
+                    self->movie.start();
+                else {
+                    self->movie.jumpToFrame(0);
+                    self->movie.setPaused(true);
+                }
+                emit self->loadedChanged();
+                self->update();
+            });
         });
     };
 

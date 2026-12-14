@@ -1307,29 +1307,31 @@ MediaUpload::startUpload()
               encryptedFile ? "application/octet-stream" : "image/png",
               "",
               [self = QPointer<MediaUpload>(this)](const mtx::responses::ContentURI &res,
-                                                   mtx::http::RequestErr err) mutable {
-                  if (err) {
-                      emit ChatPage::instance()->showNotification(
-                        tr("Failed to upload media. Please try again."));
-                      nhlog::net()->warn("failed to upload media: {} {} ({})",
-                                         err->matrix_error.error,
-                                         to_string(err->matrix_error.errcode),
-                                         static_cast<int>(err->status_code));
+                                                   mtx::http::RequestErr err) {
+                  utils::runOnGuiThread([self, res, err] {
+                      if (err) {
+                          emit ChatPage::instance()->showNotification(
+                            tr("Failed to upload media. Please try again."));
+                          nhlog::net()->warn("failed to upload media: {} {} ({})",
+                                             err->matrix_error.error,
+                                             to_string(err->matrix_error.errcode),
+                                             static_cast<int>(err->status_code));
+                          if (!self)
+                              return;
+                          self->thumbnail_ = QImage();
+                          self->startUpload();
+                          return;
+                      }
+
                       if (!self)
                           return;
-                      self->thumbnail_ = QImage();
+
+                      self->thumbnailUrl_ = QString::fromStdString(res.content_uri);
+                      if (self->thumbnailEncryptedFile)
+                          self->thumbnailEncryptedFile->url = res.content_uri;
+
                       self->startUpload();
-                      return;
-                  }
-
-                  if (!self)
-                      return;
-
-                  self->thumbnailUrl_ = QString::fromStdString(res.content_uri);
-                  if (self->thumbnailEncryptedFile)
-                      self->thumbnailEncryptedFile->url = res.content_uri;
-
-                  self->startUpload();
+                  });
               });
             return;
         }
@@ -1348,27 +1350,29 @@ MediaUpload::startUpload()
       encryptedFile ? "application/octet-stream" : mimetype_.toStdString(),
       encrypt_ ? "" : originalFilename_.toStdString(),
       [self = QPointer<MediaUpload>(this)](const mtx::responses::ContentURI &res,
-                                           mtx::http::RequestErr err) mutable {
-          if (err) {
-              emit ChatPage::instance()->showNotification(
-                tr("Failed to upload media. Please try again."));
-              nhlog::net()->warn("failed to upload media: {} {} ({})",
-                                 err->matrix_error.error,
-                                 to_string(err->matrix_error.errcode),
-                                 static_cast<int>(err->status_code));
-              if (self)
-                  emit self->uploadFailed(self);
-              return;
-          }
+                                           mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, res, err] {
+              if (err) {
+                  emit ChatPage::instance()->showNotification(
+                    tr("Failed to upload media. Please try again."));
+                  nhlog::net()->warn("failed to upload media: {} {} ({})",
+                                     err->matrix_error.error,
+                                     to_string(err->matrix_error.errcode),
+                                     static_cast<int>(err->status_code));
+                  if (self)
+                      emit self->uploadFailed(self);
+                  return;
+              }
 
-          if (!self)
-              return;
+              if (!self)
+                  return;
 
-          auto url = QString::fromStdString(res.content_uri);
-          if (self->encryptedFile)
-              self->encryptedFile->url = res.content_uri;
+              auto url = QString::fromStdString(res.content_uri);
+              if (self->encryptedFile)
+                  self->encryptedFile->url = res.content_uri;
 
-          emit self->uploadComplete(self, std::move(url));
+              emit self->uploadComplete(self, std::move(url));
+          });
       });
 }
 
