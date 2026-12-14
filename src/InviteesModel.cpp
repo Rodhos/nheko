@@ -8,6 +8,7 @@
 
 #include "Logging.h"
 #include "MatrixClient.h"
+#include "Utils.h"
 #include "mtx/responses/profile.hpp"
 #include "timeline/TimelineModel.h"
 
@@ -97,18 +98,20 @@ Invitee::Invitee(QString mxid, QString displayName, QString avatarUrl, QObject *
           mxid_.toStdString(),
           [self = QPointer<Invitee>(this)](const mtx::responses::Profile &res,
                                            mtx::http::RequestErr err) {
-              if (!self)
-                  return;
-              if (err) {
-                  nhlog::net()->warn("failed to retrieve profile info");
+              utils::runOnGuiThread([self, res, err] {
+                  if (!self)
+                      return;
+                  if (err) {
+                      nhlog::net()->warn("failed to retrieve profile info");
+                      emit self->userInfoLoaded();
+                      return;
+                  }
+
+                  self->displayName_ = QString::fromStdString(res.display_name);
+                  self->avatarUrl_   = QString::fromStdString(res.avatar_url);
+
                   emit self->userInfoLoaded();
-                  return;
-              }
-
-              self->displayName_ = QString::fromStdString(res.display_name);
-              self->avatarUrl_   = QString::fromStdString(res.avatar_url);
-
-              emit self->userInfoLoaded();
+              });
           });
     } else {
         displayName_ = displayName;

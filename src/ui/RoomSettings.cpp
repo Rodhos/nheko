@@ -37,39 +37,43 @@ RoomSettings::RoomSettings(QString roomid, QObject *parent)
       roomId,
       [self = QPointer<RoomSettings>(this), roomId](const mtx::pushrules::PushRule &rule,
                                                     mtx::http::RequestErr err) {
-          if (err) {
-              if (err->status_code == 404)
-                  http::client()->get_pushrules(
-                    "global",
-                    "room",
-                    roomId,
-                    [self](const mtx::pushrules::PushRule &rule, mtx::http::RequestErr err) {
-                        if (!self)
-                            return;
-                        if (err) {
-                            self->notifications_ = 2; // all messages
-                            emit self->notificationsChanged();
-                            return;
-                        }
+          utils::runOnGuiThread([self, roomId, rule, err] {
+              if (err) {
+                  if (err->status_code == 404)
+                      http::client()->get_pushrules(
+                        "global",
+                        "room",
+                        roomId,
+                        [self](const mtx::pushrules::PushRule &rule, mtx::http::RequestErr err) {
+                            utils::runOnGuiThread([self, rule, err] {
+                                if (!self)
+                                    return;
+                                if (err) {
+                                    self->notifications_ = 2; // all messages
+                                    emit self->notificationsChanged();
+                                    return;
+                                }
 
-                        if (rule.enabled) {
-                            self->notifications_ = 1; // mentions only
-                            emit self->notificationsChanged();
-                        }
-                    });
-              return;
-          }
+                                if (rule.enabled) {
+                                    self->notifications_ = 1; // mentions only
+                                    emit self->notificationsChanged();
+                                }
+                            });
+                        });
+                  return;
+              }
 
-          if (!self)
-              return;
+              if (!self)
+                  return;
 
-          if (rule.enabled) {
-              self->notifications_ = 0; // muted
-              emit self->notificationsChanged();
-          } else {
-              self->notifications_ = 2; // all messages
-              emit self->notificationsChanged();
-          }
+              if (rule.enabled) {
+                  self->notifications_ = 0; // muted
+                  emit self->notificationsChanged();
+              } else {
+                  self->notifications_ = 2; // all messages
+                  emit self->notificationsChanged();
+              }
+          });
       });
 
     // access rules
@@ -245,22 +249,25 @@ RoomSettings::enableEncryption()
       room_id,
       [room_id, self = QPointer<RoomSettings>(this)](const mtx::responses::EventId &,
                                                      mtx::http::RequestErr err) {
-          if (err) {
-              int status_code = static_cast<int>(err->status_code);
-              nhlog::net()->warn("failed to enable encryption in room ({}): {} {}",
-                                 room_id,
-                                 err->matrix_error.error,
-                                 status_code);
-              if (self) {
-                  emit self->displayError(tr("Failed to enable encryption: %1")
-                                            .arg(QString::fromStdString(err->matrix_error.error)));
-                  self->usesEncryption_ = false;
-                  emit self->encryptionChanged();
+          utils::runOnGuiThread([room_id, self, err] {
+              if (err) {
+                  int status_code = static_cast<int>(err->status_code);
+                  nhlog::net()->warn("failed to enable encryption in room ({}): {} {}",
+                                     room_id,
+                                     err->matrix_error.error,
+                                     status_code);
+                  if (self) {
+                      emit self->displayError(
+                        tr("Failed to enable encryption: %1")
+                          .arg(QString::fromStdString(err->matrix_error.error)));
+                      self->usesEncryption_ = false;
+                      emit self->encryptionChanged();
+                  }
+                  return;
               }
-              return;
-          }
 
-          nhlog::net()->info("enabled encryption on room ({})", room_id);
+              nhlog::net()->info("enabled encryption on room ({})", room_id);
+          });
       });
 
     usesEncryption_ = true;
@@ -607,39 +614,44 @@ RoomSettings::updateAccessRules(const std::string &room_id,
       join_rule,
       [self = QPointer<RoomSettings>(this), room_id, guest_access, join_rule](
         const mtx::responses::EventId &, mtx::http::RequestErr err) {
-          if (err) {
-              nhlog::net()->warn("failed to send m.room.join_rule: {} {}",
-                                 static_cast<int>(err->status_code),
-                                 err->matrix_error.error);
-              if (self) {
-                  emit self->displayError(QString::fromStdString(err->matrix_error.error));
-                  self->isLoading_ = false;
-                  emit self->loadingChanged();
+          utils::runOnGuiThread([self, room_id, guest_access, join_rule, err] {
+              if (err) {
+                  nhlog::net()->warn("failed to send m.room.join_rule: {} {}",
+                                     static_cast<int>(err->status_code),
+                                     err->matrix_error.error);
+                  if (self) {
+                      emit self->displayError(QString::fromStdString(err->matrix_error.error));
+                      self->isLoading_ = false;
+                      emit self->loadingChanged();
+                  }
+                  return;
               }
-              return;
-          }
 
-          http::client()->send_state_event(
-            room_id,
-            guest_access,
-            [self, join_rule](const mtx::responses::EventId &, mtx::http::RequestErr err) {
-                if (err) {
-                    nhlog::net()->warn("failed to send m.room.guest_access: {} {}",
-                                       static_cast<int>(err->status_code),
-                                       err->matrix_error.error);
-                    if (self)
-                        emit self->displayError(QString::fromStdString(err->matrix_error.error));
-                }
+              http::client()->send_state_event(
+                room_id,
+                guest_access,
+                [self, join_rule](const mtx::responses::EventId &, mtx::http::RequestErr err) {
+                    utils::runOnGuiThread([self, join_rule, err] {
+                        if (err) {
+                            nhlog::net()->warn("failed to send m.room.guest_access: {} {}",
+                                               static_cast<int>(err->status_code),
+                                               err->matrix_error.error);
+                            if (self)
+                                emit self->displayError(
+                                  QString::fromStdString(err->matrix_error.error));
+                        }
 
-                if (!self)
-                    return;
+                        if (!self)
+                            return;
 
-                self->isLoading_ = false;
-                emit self->loadingChanged();
+                        self->isLoading_ = false;
+                        emit self->loadingChanged();
 
-                self->accessRules_ = join_rule;
-                emit self->accessJoinRulesChanged();
-            });
+                        self->accessRules_ = join_rule;
+                        emit self->accessJoinRulesChanged();
+                    });
+                });
+          });
       });
 }
 

@@ -218,19 +218,21 @@ UserProfile::signOutDevice(const QString &deviceID)
       deviceID.toStdString(),
       UIA::instance()->genericHandler(tr("Sign out device %1").arg(deviceID)),
       [self = QPointer<UserProfile>(this), deviceID](mtx::http::RequestErr e) {
-          if (e) {
-              nhlog::ui()->critical("Failure when attempting to sign out device {}",
-                                    deviceID.toStdString());
-              return;
-          }
-          nhlog::ui()->info("Device {} successfully signed out!", deviceID.toStdString());
-          if (!self)
-              return;
-          // This is us. Let's update the interface accordingly
-          if (self->isSelf() && deviceID.toStdString() == ::http::client()->device_id()) {
-              ChatPage::instance()->dropToLoginPageCb(tr("You signed out this device."));
-          }
-          self->refreshDevices();
+          utils::runOnGuiThread([self, deviceID, e] {
+              if (e) {
+                  nhlog::ui()->critical("Failure when attempting to sign out device {}",
+                                        deviceID.toStdString());
+                  return;
+              }
+              nhlog::ui()->info("Device {} successfully signed out!", deviceID.toStdString());
+              if (!self)
+                  return;
+              // This is us. Let's update the interface accordingly
+              if (self->isSelf() && deviceID.toStdString() == ::http::client()->device_id()) {
+                  ChatPage::instance()->dropToLoginPageCb(tr("You signed out this device."));
+              }
+              self->refreshDevices();
+          });
       });
 }
 
@@ -276,11 +278,13 @@ UserProfile::setIgnored(bool ignore)
     auto userid = userid_;
 
     http::client()->put_account_data(payload, [userid](mtx::http::RequestErr e) {
-        if (e) {
-            MainWindow::instance()->showNotification(
-              tr("Failed to ignore \"%1\": %2")
-                .arg(userid, QString::fromStdString(e->matrix_error.error)));
-        }
+        utils::runOnGuiThread([userid, e] {
+            if (e) {
+                MainWindow::instance()->showNotification(
+                  tr("Failed to ignore \"%1\": %2")
+                    .arg(userid, QString::fromStdString(e->matrix_error.error)));
+            }
+        });
     });
 
     if (ignore) {
@@ -303,26 +307,26 @@ UserProfile::fetchDeviceList(const QString &userID)
 
     cache::client()->query_keys(
       userID.toStdString(),
-      [other_user_id = userID.toStdString(),
-       self          = QPointer<UserProfile>(this)](const UserKeyCache &, mtx::http::RequestErr err) {
-          if (err) {
-              nhlog::net()->warn("failed to query device keys: {}", *err);
-          }
+      [self = QPointer<UserProfile>(this)](const UserKeyCache &, mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, err] {
+              if (err) {
+                  nhlog::net()->warn("failed to query device keys: {}", *err);
+              }
 
-          // Ensure local key cache is up to date
-          cache::client()->query_keys(
-            utils::localUser().toStdString(),
-            [self](const UserKeyCache &, mtx::http::RequestErr err) {
-                using namespace mtx;
-                std::string local_user_id = utils::localUser().toStdString();
+              // Ensure local key cache is up to date
+              cache::client()->query_keys(
+                utils::localUser().toStdString(),
+                [self](const UserKeyCache &, mtx::http::RequestErr innerErr) {
+                    utils::runOnGuiThread([self, innerErr] {
+                        if (innerErr) {
+                            nhlog::net()->warn("failed to query device keys: {}", *innerErr);
+                        }
 
-                if (err) {
-                    nhlog::net()->warn("failed to query device keys: {}", *err);
-                }
-
-                if (self)
-                    emit self->verificationStatiChanged();
-            });
+                        if (self)
+                            emit self->verificationStatiChanged();
+                    });
+                });
+          });
       });
 }
 
@@ -373,38 +377,41 @@ UserProfile::updateVerificationStatus()
         http::client()->query_devices(
           [self = QPointer<UserProfile>(this), deviceInfo](
             const mtx::responses::QueryDevices &allDevs, mtx::http::RequestErr err) mutable {
-              if (!self)
-                  return;
-              if (err) {
-                  nhlog::net()->warn("failed to query device keys: {}", *err);
-                  self->deviceList_.queueReset(std::move(deviceInfo));
-                  emit self->devicesChanged();
-                  return;
-              }
-              for (const auto &d : allDevs.devices) {
-                  // First, check if we already have an entry for this device
-                  bool found = false;
-                  for (auto &e : deviceInfo) {
-                      if (e.device_id.toStdString() == d.device_id) {
-                          found = true;
-                          // Gottem! Let's fill in the blanks
-                          e.lastIp = QString::fromStdString(d.last_seen_ip);
-                          e.lastTs = static_cast<qlonglong>(d.last_seen_ts);
-                          break;
-                      }
-                  }
-                  // No entry? Let's add one.
-                  if (!found) {
-                      deviceInfo.emplace_back(QString::fromStdString(d.device_id),
-                                              QString::fromStdString(d.display_name),
-                                              verification::NOT_APPLICABLE,
-                                              QString::fromStdString(d.last_seen_ip),
-                                              d.last_seen_ts);
-                  }
-              }
+              utils::runOnGuiThread(
+                [self, deviceInfo = std::move(deviceInfo), allDevs, err]() mutable {
+                    if (!self)
+                        return;
+                    if (err) {
+                        nhlog::net()->warn("failed to query device keys: {}", *err);
+                        self->deviceList_.queueReset(std::move(deviceInfo));
+                        emit self->devicesChanged();
+                        return;
+                    }
+                    for (const auto &d : allDevs.devices) {
+                        // First, check if we already have an entry for this device
+                        bool found = false;
+                        for (auto &e : deviceInfo) {
+                            if (e.device_id.toStdString() == d.device_id) {
+                                found = true;
+                                // Gottem! Let's fill in the blanks
+                                e.lastIp = QString::fromStdString(d.last_seen_ip);
+                                e.lastTs = static_cast<qlonglong>(d.last_seen_ts);
+                                break;
+                            }
+                        }
+                        // No entry? Let's add one.
+                        if (!found) {
+                            deviceInfo.emplace_back(QString::fromStdString(d.device_id),
+                                                    QString::fromStdString(d.display_name),
+                                                    verification::NOT_APPLICABLE,
+                                                    QString::fromStdString(d.last_seen_ip),
+                                                    d.last_seen_ts);
+                        }
+                    }
 
-              self->deviceList_.queueReset(std::move(deviceInfo));
-              emit self->devicesChanged();
+                    self->deviceList_.queueReset(std::move(deviceInfo));
+                    emit self->devicesChanged();
+                });
           });
         return;
     }
@@ -468,12 +475,14 @@ UserProfile::changeDeviceName(const QString &deviceID, const QString &deviceName
       deviceID.toStdString(),
       deviceName.toStdString(),
       [self = QPointer<UserProfile>(this)](mtx::http::RequestErr err) {
-          if (err) {
-              nhlog::net()->warn("could not change device name: {}", *err);
-              return;
-          }
-          if (self)
-              self->refreshDevices();
+          utils::runOnGuiThread([self, err] {
+              if (err) {
+                  nhlog::net()->warn("could not change device name: {}", *err);
+                  return;
+              }
+              if (self)
+                  self->refreshDevices();
+          });
       });
 }
 
@@ -545,36 +554,42 @@ UserProfile::changeAvatar()
        size     = payload.size(),
        room_id  = roomid_.toStdString(),
        content = std::move(bin)](const mtx::responses::ContentURI &res, mtx::http::RequestErr err) {
-          if (err) {
-              nhlog::ui()->error("Failed to upload image: {}", *err);
-              return;
-          }
+          utils::runOnGuiThread([self, res, err] {
+              if (err) {
+                  nhlog::ui()->error("Failed to upload image: {}", *err);
+                  return;
+              }
 
-          if (!self)
-              return;
+              if (!self)
+                  return;
 
-          if (self->isGlobalUserProfile()) {
-              http::client()->set_avatar_url(res.content_uri, [self](mtx::http::RequestErr err) {
-                  if (err) {
-                      nhlog::ui()->error("Failed to set user avatar url: {}", *err);
-                  }
+              if (self->isGlobalUserProfile()) {
+                  http::client()->set_avatar_url(
+                    res.content_uri, [self](mtx::http::RequestErr err) {
+                        utils::runOnGuiThread([self, err] {
+                            if (err) {
+                                nhlog::ui()->error("Failed to set user avatar url: {}", *err);
+                            }
 
-                  if (!self)
-                      return;
+                            if (!self)
+                                return;
 
-                  self->isLoading_ = false;
-                  emit self->loadingChanged();
-                  self->getGlobalProfileData();
-              });
-          } else {
-              // change room username
-              mtx::events::state::Member member;
-              member.display_name = cache::displayName(self->roomid_, self->userid_).toStdString();
-              member.avatar_url   = res.content_uri;
-              member.membership   = mtx::events::state::Membership::Join;
+                            self->isLoading_ = false;
+                            emit self->loadingChanged();
+                            self->getGlobalProfileData();
+                        });
+                    });
+              } else {
+                  // change room username
+                  mtx::events::state::Member member;
+                  member.display_name =
+                    cache::displayName(self->roomid_, self->userid_).toStdString();
+                  member.avatar_url = res.content_uri;
+                  member.membership = mtx::events::state::Membership::Join;
 
-              self->updateRoomMemberState(std::move(member));
-          }
+                  self->updateRoomMemberState(std::move(member));
+              }
+          });
       });
 }
 

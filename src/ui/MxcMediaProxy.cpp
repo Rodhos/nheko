@@ -17,6 +17,7 @@
 #include "EventAccessors.h"
 #include "Logging.h"
 #include "MatrixClient.h"
+#include "Utils.h"
 #include "timeline/RoomlistModel.h"
 #include "timeline/TimelineModel.h"
 #include "timeline/TimelineViewManager.h"
@@ -110,26 +111,43 @@ MxcMediaProxy::startDownload(bool onlyCached)
 
     QPointer<MxcMediaProxy> self = this;
 
-    auto processBuffer = [this, encryptionInfo, filename, self, suffix](QIODevice &device) {
-        if (!self)
-            return;
-
-        if (encryptionInfo) {
-            QByteArray ba = device.readAll();
-            std::string temp(ba.constData(), ba.size());
-            temp = mtx::crypto::to_string(mtx::crypto::decrypt_file(temp, encryptionInfo.value()));
-            buffer.setData(temp.data(), static_cast<int>(temp.size()));
-        } else {
-            buffer.setData(device.readAll());
+    auto processBuffer = [encryptionInfo, filename, self, suffix](QIODevice &device) {
+        // Only touch locals here: for downloads this runs on the network thread,
+        // while the proxy can be destroyed on the GUI thread at any time.
+        QByteArray data;
+        try {
+            if (encryptionInfo) {
+                QByteArray ba = device.readAll();
+                std::string temp(ba.constData(), ba.size());
+                temp =
+                  mtx::crypto::to_string(mtx::crypto::decrypt_file(temp, encryptionInfo.value()));
+                data = QByteArray(temp.data(), static_cast<int>(temp.size()));
+            } else {
+                data = device.readAll();
+            }
+        } catch (const std::exception &e) {
+            nhlog::net()->error("Failed to setup media buffer: {}", e.what());
         }
-        buffer.open(QIODevice::ReadOnly);
-        buffer.reset();
 
-        QTimer::singleShot(0, this, [this, filename] {
-            nhlog::ui()->info(
-              "Playing buffer with size: {}, {}", buffer.bytesAvailable(), buffer.isOpen());
-            this->setSourceDevice(&buffer, QUrl(filename.fileName()));
-            emit loadedChanged();
+        utils::runOnGuiThread([self, filename, data = std::move(data)] {
+            // The proxy is destroyed on the GUI thread, so this check cannot race.
+            if (!self)
+                return;
+
+            self->buffer.setData(data);
+            self->buffer.open(QIODevice::ReadOnly);
+            self->buffer.reset();
+
+            QTimer::singleShot(0, self.data(), [self, filename] {
+                if (!self)
+                    return;
+
+                nhlog::ui()->info("Playing buffer with size: {}, {}",
+                                  self->buffer.bytesAvailable(),
+                                  self->buffer.isOpen());
+                self->setSourceDevice(&self->buffer, QUrl(filename.fileName()));
+                emit self->loadedChanged();
+            });
         });
     };
 
