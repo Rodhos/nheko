@@ -15,6 +15,7 @@
 #include "EventAccessors.h"
 #include "Logging.h"
 #include "MatrixClient.h"
+#include "MediaFileUtils.h"
 #include "MediaFilenameUtils.h"
 #include "Utils.h"
 #include "timeline/TimelineModel.h"
@@ -84,7 +85,7 @@ MxcAnimatedImage::startDownload()
         return;
     }
 
-    QDir().mkpath(filename.path());
+    media_files::ensurePrivateDirectory(filename.path());
 
     QPointer<MxcAnimatedImage> self = this;
     const QString requestedEventId  = eventId_;
@@ -193,6 +194,8 @@ MxcAnimatedImage::startDownload()
                                              QFile::remove(filename.filePath());
                                          } else {
                                              file.close();
+                                             media_files::restrictFilePermissions(
+                                               filename.filePath());
                                          }
                                      } else {
                                          nhlog::net()->warn("Failed to write {}: {}",

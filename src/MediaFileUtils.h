@@ -12,6 +12,14 @@ namespace media_files {
 QString
 privateTempDirectory();
 
+//! Create path if needed and restrict it to the current user (0700).
+bool
+ensurePrivateDirectory(const QString &path);
+
+//! Restrict an existing file to the current user (0600).
+bool
+restrictFilePermissions(const QString &path);
+
 //! Atomically write data with owner-only permissions.
 bool
 writePrivateFile(const QString &path, const QByteArray &data);

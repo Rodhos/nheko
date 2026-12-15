@@ -16,6 +16,7 @@
 #include "EventAccessors.h"
 #include "Logging.h"
 #include "MatrixClient.h"
+#include "MediaFileUtils.h"
 #include "MediaFilenameUtils.h"
 #include "Utils.h"
 #include "timeline/RoomlistModel.h"
@@ -107,7 +108,7 @@ MxcMediaProxy::startDownload(bool onlyCached)
         return;
     }
 
-    QDir().mkpath(filename.path());
+    media_files::ensurePrivateDirectory(filename.path());
 
     QPointer<MxcMediaProxy> self = this;
 
@@ -197,6 +198,8 @@ MxcMediaProxy::startDownload(bool onlyCached)
                                              QFile::remove(filename.filePath());
                                          } else {
                                              file.close();
+                                             media_files::restrictFilePermissions(
+                                               filename.filePath());
                                          }
                                      } else {
                                          nhlog::net()->warn("Failed to write {}: {}",

@@ -25,6 +25,7 @@ displayName(const QString &room_id, const QString &user_id);
 }
 
 class QComboBox;
+class QSettings;
 
 // Contains information about related events for
 // outgoing messages
@@ -220,6 +221,10 @@ parseMatrixUri(QString uri);
 
 void
 markFileAsFromWeb(const QString &file);
+
+//! Restrict the settings directory (0700) and settings file (0600) to the current user.
+void
+secureSettingsPermissions(QSettings *settings);
 
 //! Runs f in the GUI thread. Safe to call from any thread.
 void
