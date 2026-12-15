@@ -87,32 +87,32 @@ MxcAnimatedImage::startDownload()
     QDir().mkpath(filename.path());
 
     QPointer<MxcAnimatedImage> self = this;
-    const QString requestedEventId = eventId_;
+    const QString requestedEventId  = eventId_;
 
-    auto processBuffer = [self, requestedEventId, mimeType, encryptionInfo](QIODevice &device) {
-        // Only touch locals here: for downloads this runs on the network thread,
-        // while the item can be destroyed on the GUI thread at any time.
-        QByteArray data;
-        QSize naturalSize;
+    auto decodeData =
+      [encryptionInfo](const QByteArray &ba, QByteArray &plain, QSize &naturalSize) -> bool {
         try {
             if (encryptionInfo) {
-                QByteArray ba = device.readAll();
                 std::string temp(ba.constData(), ba.size());
                 temp =
                   mtx::crypto::to_string(mtx::crypto::decrypt_file(temp, encryptionInfo.value()));
-                data = QByteArray(temp.data(), static_cast<int>(temp.size()));
+                plain = QByteArray(temp.data(), static_cast<int>(temp.size()));
             } else {
-                data = device.readAll();
+                plain = ba;
             }
 
-            QBuffer localBuffer(&data);
+            QBuffer localBuffer(&plain);
             localBuffer.open(QIODevice::ReadOnly);
             QImageReader reader(&localBuffer);
             naturalSize = reader.size();
+            return true;
         } catch (const std::exception &e) {
             nhlog::net()->error("Failed to setup animated image buffer: {}", e.what());
+            return false;
         }
+    };
 
+    auto playData = [self, requestedEventId, mimeType](QByteArray data, QSize naturalSize) {
         utils::runOnGuiThread(
           [self, requestedEventId, mimeType, data = std::move(data), naturalSize] {
               // The item is destroyed on the GUI thread, so this check cannot race.
@@ -151,16 +151,22 @@ MxcAnimatedImage::startDownload()
     if (filename.isReadable()) {
         QFile f(filename.filePath());
         if (f.open(QIODevice::ReadOnly)) {
-            processBuffer(f);
-            return;
+            QByteArray plain;
+            QSize naturalSize;
+            if (decodeData(f.readAll(), plain, naturalSize)) {
+                playData(std::move(plain), naturalSize);
+                return;
+            }
+            f.close();
+            QFile::remove(filename.filePath());
         }
     }
 
     http::client()->download(url,
-                             [filename, url, processBuffer](const std::string &data,
-                                                            const std::string &,
-                                                            const std::string &,
-                                                            mtx::http::RequestErr err) {
+                             [filename, url, decodeData, playData](const std::string &data,
+                                                                   const std::string &,
+                                                                   const std::string &,
+                                                                   mtx::http::RequestErr err) {
                                  if (err) {
                                      nhlog::net()->warn("failed to retrieve media {}: {} {}",
                                                         url,
@@ -170,20 +176,34 @@ MxcAnimatedImage::startDownload()
                                  }
 
                                  try {
-                                     QFile file(filename.filePath());
-
-                                     if (!file.open(QIODevice::WriteOnly))
+                                     QByteArray raw(data.data(), static_cast<int>(data.size()));
+                                     QByteArray plain;
+                                     QSize naturalSize;
+                                     if (!decodeData(raw, plain, naturalSize)) {
+                                         QFile::remove(filename.filePath());
                                          return;
+                                     }
 
-                                     QByteArray ba(data.data(), (int)data.size());
-                                     file.write(ba);
-                                     file.close();
+                                     QFile file(filename.filePath());
+                                     if (file.open(QIODevice::WriteOnly)) {
+                                         if (file.write(raw) != static_cast<qint64>(raw.size())) {
+                                             nhlog::net()->warn("Failed to write {}",
+                                                                filename.filePath().toStdString());
+                                             file.close();
+                                             QFile::remove(filename.filePath());
+                                         } else {
+                                             file.close();
+                                         }
+                                     } else {
+                                         nhlog::net()->warn("Failed to write {}: {}",
+                                                            filename.filePath().toStdString(),
+                                                            file.errorString().toStdString());
+                                     }
 
-                                     QBuffer buf(&ba);
-                                     buf.open(QBuffer::ReadOnly);
-                                     processBuffer(buf);
+                                     playData(std::move(plain), naturalSize);
                                  } catch (const std::exception &e) {
-                                     nhlog::ui()->warn("Error while saving file to: {}", e.what());
+                                     nhlog::net()->warn("Error while saving file to: {}", e.what());
+                                     QFile::remove(filename.filePath());
                                  }
                              });
 }

@@ -566,51 +566,55 @@ TimelineViewManager::forwardMessageToRoom(mtx::events::collections::TimelineEven
               if (err)
                   return;
 
-              auto data =
-                mtx::crypto::to_string(mtx::crypto::decrypt_file(res, encryptionInfo.value()));
+              try {
+                  auto data =
+                    mtx::crypto::to_string(mtx::crypto::decrypt_file(res, encryptionInfo.value()));
 
-              http::client()->upload(
-                data,
-                content_type,
-                originalFilename,
-                [self, roomId, ev](const mtx::responses::ContentURI &res,
-                                   mtx::http::RequestErr err) mutable {
-                    if (err) {
-                        nhlog::net()->warn("failed to upload media: {} {} ({})",
-                                           err->matrix_error.error,
-                                           to_string(err->matrix_error.errcode),
-                                           static_cast<int>(err->status_code));
-                        return;
-                    }
-
-                    utils::runOnGuiThread([self, roomId, ev, url = res.content_uri] {
-                        if (!self)
+                  http::client()->upload(
+                    data,
+                    content_type,
+                    originalFilename,
+                    [self, roomId, ev](const mtx::responses::ContentURI &res,
+                                       mtx::http::RequestErr err) mutable {
+                        if (err) {
+                            nhlog::net()->warn("failed to upload media: {} {} ({})",
+                                               err->matrix_error.error,
+                                               to_string(err->matrix_error.errcode),
+                                               static_cast<int>(err->status_code));
                             return;
+                        }
 
-                        std::visit(
-                          [self, roomId, url](auto ev) {
-                              using namespace mtx::events;
-                              if constexpr (EventType::RoomMessage ==
-                                              message_content_to_type<decltype(ev.content)> ||
-                                            EventType::Sticker ==
-                                              message_content_to_type<decltype(ev.content)>) {
-                                  if constexpr (messageWithFileAndUrl(ev)) {
-                                      ev.content.relations.relations.clear();
-                                      ev.content.file.reset();
-                                      ev.content.url = url;
-                                  }
+                        utils::runOnGuiThread([self, roomId, ev, url = res.content_uri] {
+                            if (!self)
+                                return;
 
-                                  if (auto room = self->rooms_->getRoomById(roomId)) {
-                                      removeReplyFallback(ev);
-                                      ev.content.relations.relations.clear();
-                                      room->sendMessageEvent(ev.content,
-                                                             mtx::events::EventType::RoomMessage);
+                            std::visit(
+                              [self, roomId, url](auto ev) {
+                                  using namespace mtx::events;
+                                  if constexpr (EventType::RoomMessage ==
+                                                  message_content_to_type<decltype(ev.content)> ||
+                                                EventType::Sticker ==
+                                                  message_content_to_type<decltype(ev.content)>) {
+                                      if constexpr (messageWithFileAndUrl(ev)) {
+                                          ev.content.relations.relations.clear();
+                                          ev.content.file.reset();
+                                          ev.content.url = url;
+                                      }
+
+                                      if (auto room = self->rooms_->getRoomById(roomId)) {
+                                          removeReplyFallback(ev);
+                                          ev.content.relations.relations.clear();
+                                          room->sendMessageEvent(
+                                            ev.content, mtx::events::EventType::RoomMessage);
+                                      }
                                   }
-                              }
-                          },
-                          ev);
+                              },
+                              ev);
+                        });
                     });
-                });
+              } catch (const std::exception &e) {
+                  nhlog::net()->error("Exception while forwarding media: {}", e.what());
+              }
 
               return;
           });

@@ -111,24 +111,24 @@ MxcMediaProxy::startDownload(bool onlyCached)
 
     QPointer<MxcMediaProxy> self = this;
 
-    auto processBuffer = [encryptionInfo, filename, self, suffix](QIODevice &device) {
-        // Only touch locals here: for downloads this runs on the network thread,
-        // while the proxy can be destroyed on the GUI thread at any time.
-        QByteArray data;
+    auto decodeData = [encryptionInfo](const QByteArray &ba, QByteArray &plain) -> bool {
         try {
             if (encryptionInfo) {
-                QByteArray ba = device.readAll();
                 std::string temp(ba.constData(), ba.size());
                 temp =
                   mtx::crypto::to_string(mtx::crypto::decrypt_file(temp, encryptionInfo.value()));
-                data = QByteArray(temp.data(), static_cast<int>(temp.size()));
+                plain = QByteArray(temp.data(), static_cast<int>(temp.size()));
             } else {
-                data = device.readAll();
+                plain = ba;
             }
+            return true;
         } catch (const std::exception &e) {
             nhlog::net()->error("Failed to setup media buffer: {}", e.what());
+            return false;
         }
+    };
 
+    auto playData = [self, filename](QByteArray data) {
         utils::runOnGuiThread([self, filename, data = std::move(data)] {
             // The proxy is destroyed on the GUI thread, so this check cannot race.
             if (!self)
@@ -154,8 +154,13 @@ MxcMediaProxy::startDownload(bool onlyCached)
     if (filename.isReadable()) {
         QFile f(filename.filePath());
         if (f.open(QIODevice::ReadOnly)) {
-            processBuffer(f);
-            return;
+            QByteArray plain;
+            if (decodeData(f.readAll(), plain)) {
+                playData(std::move(plain));
+                return;
+            }
+            f.close();
+            QFile::remove(filename.filePath());
         }
     }
 
@@ -163,10 +168,10 @@ MxcMediaProxy::startDownload(bool onlyCached)
         return;
 
     http::client()->download(url,
-                             [filename, url, processBuffer](const std::string &data,
-                                                            const std::string &,
-                                                            const std::string &,
-                                                            mtx::http::RequestErr err) {
+                             [filename, url, decodeData, playData](const std::string &data,
+                                                                   const std::string &,
+                                                                   const std::string &,
+                                                                   mtx::http::RequestErr err) {
                                  if (err) {
                                      nhlog::net()->warn("failed to retrieve media {}: {} {}",
                                                         url,
@@ -176,20 +181,33 @@ MxcMediaProxy::startDownload(bool onlyCached)
                                  }
 
                                  try {
-                                     QFile file(filename.filePath());
-
-                                     if (!file.open(QIODevice::WriteOnly))
+                                     QByteArray raw(data.data(), static_cast<int>(data.size()));
+                                     QByteArray plain;
+                                     if (!decodeData(raw, plain)) {
+                                         QFile::remove(filename.filePath());
                                          return;
+                                     }
 
-                                     QByteArray ba(data.data(), (int)data.size());
-                                     file.write(ba);
-                                     file.close();
+                                     QFile file(filename.filePath());
+                                     if (file.open(QIODevice::WriteOnly)) {
+                                         if (file.write(raw) != static_cast<qint64>(raw.size())) {
+                                             nhlog::net()->warn("Failed to write {}",
+                                                                filename.filePath().toStdString());
+                                             file.close();
+                                             QFile::remove(filename.filePath());
+                                         } else {
+                                             file.close();
+                                         }
+                                     } else {
+                                         nhlog::net()->warn("Failed to write {}: {}",
+                                                            filename.filePath().toStdString(),
+                                                            file.errorString().toStdString());
+                                     }
 
-                                     QBuffer buf(&ba);
-                                     buf.open(QBuffer::ReadOnly);
-                                     processBuffer(buf);
+                                     playData(std::move(plain));
                                  } catch (const std::exception &e) {
-                                     nhlog::ui()->warn("Error while saving file to: {}", e.what());
+                                     nhlog::net()->warn("Error while saving file to: {}", e.what());
+                                     QFile::remove(filename.filePath());
                                  }
                              });
 }
