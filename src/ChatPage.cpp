@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QInputDialog>
 #include <QMessageBox>
+#include <QPointer>
 
 #include <algorithm>
 #include <unordered_set>
@@ -81,21 +82,27 @@ ChatPage::ChatPage(QSharedPointer<UserSettings> userSettings, QObject *parent)
         }
 
         http::client()->versions(
-          [this](const mtx::responses::Versions &, mtx::http::RequestErr err) {
-              if (err) {
-                  emit connectionLost();
-                  return;
-              }
+          [self = QPointer<ChatPage>(this)](const mtx::responses::Versions &,
+                                            mtx::http::RequestErr err) {
+              utils::runOnGuiThread([self, err] {
+                  if (!self)
+                      return;
 
-              // only update spaces every 20 minutes
-              if (lastSpacesUpdate < QDateTime::currentDateTime().addSecs(-20 * 60)) {
-                  lastSpacesUpdate = QDateTime::currentDateTime();
-                  utils::updateSpaceVias();
-                  utils::removeExpiredEvents();
-              }
+                  if (err) {
+                      emit self->connectionLost();
+                      return;
+                  }
 
-              if (!isConnected_)
-                  emit connectionRestored();
+                  // only update spaces every 20 minutes
+                  if (self->lastSpacesUpdate < QDateTime::currentDateTime().addSecs(-20 * 60)) {
+                      self->lastSpacesUpdate = QDateTime::currentDateTime();
+                      utils::updateSpaceVias();
+                      utils::removeExpiredEvents();
+                  }
+
+                  if (!self->isConnected_)
+                      emit self->connectionRestored();
+              });
           });
     });
 
@@ -113,13 +120,19 @@ ChatPage::ChatPage(QSharedPointer<UserSettings> userSettings, QObject *parent)
                   http::client()->invite_user(
                     roomId.toStdString(),
                     user.toStdString(),
-                    [this, user](const mtx::responses::RoomInvite &, mtx::http::RequestErr err) {
-                        if (err) {
-                            emit showNotification(tr("Failed to invite user: %1").arg(user));
-                            return;
-                        }
+                    [self = QPointer<ChatPage>(this), user](
+                      const mtx::responses::RoomInvite &, mtx::http::RequestErr err) {
+                        utils::runOnGuiThread([self, user, err] {
+                            if (!self)
+                                return;
 
-                        emit showNotification(tr("Invited user: %1").arg(user));
+                            if (err) {
+                                emit self->showNotification(tr("Failed to invite user: %1").arg(user));
+                                return;
+                            }
+
+                            emit self->showNotification(tr("Invited user: %1").arg(user));
+                        });
                     });
               });
           }
@@ -671,35 +684,43 @@ ChatPage::tryInitialSync()
 
     http::client()->upload_keys(
       olm::client()->create_upload_keys_request(),
-      [this](const mtx::responses::UploadKeys &res, mtx::http::RequestErr err) {
-          if (err) {
-              const int status_code = static_cast<int>(err->status_code);
+      [self = QPointer<ChatPage>(this)](const mtx::responses::UploadKeys &res,
+                                        mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, res, err] {
+              if (!self)
+                  return;
 
-              if (status_code == 404) {
-                  nhlog::net()->warn("skipping key uploading. server doesn't provide /keys/upload");
-                  return startInitialSync();
+              if (err) {
+                  const int status_code = static_cast<int>(err->status_code);
+
+                  if (status_code == 404) {
+                      nhlog::net()->warn(
+                        "skipping key uploading. server doesn't provide /keys/upload");
+                      self->startInitialSync();
+                      return;
+                  }
+
+                  nhlog::crypto()->critical("failed to upload one time keys: {}", err);
+
+                  QString errorMsg(tr("Failed to setup encryption keys. Server response: "
+                                      "%1 %2. Please try again later.")
+                                     .arg(QString::fromStdString(err->matrix_error.error))
+                                     .arg(status_code));
+
+                  emit self->dropToLoginPageCb(errorMsg);
+                  return;
               }
 
-              nhlog::crypto()->critical("failed to upload one time keys: {}", err);
+              olm::client()->forget_old_fallback_key();
+              olm::mark_keys_as_published();
 
-              QString errorMsg(tr("Failed to setup encryption keys. Server response: "
-                                  "%1 %2. Please try again later.")
-                                 .arg(QString::fromStdString(err->matrix_error.error))
-                                 .arg(status_code));
+              for (const auto &entry : res.one_time_key_counts)
+                  nhlog::net()->info("uploaded {} {} one-time keys", entry.second, entry.first);
 
-              emit dropToLoginPageCb(errorMsg);
-              return;
-          }
+              cache::client()->markUserKeysOutOfDate({http::client()->user_id().to_string()});
 
-          olm::client()->forget_old_fallback_key();
-          olm::mark_keys_as_published();
-
-          for (const auto &entry : res.one_time_key_counts)
-              nhlog::net()->info("uploaded {} {} one-time keys", entry.second, entry.first);
-
-          cache::client()->markUserKeysOutOfDate({http::client()->user_id().to_string()});
-
-          startInitialSync();
+              self->startInitialSync();
+          });
       });
 }
 
@@ -712,57 +733,68 @@ ChatPage::startInitialSync()
     opts.timeout      = 0;
     opts.set_presence = currentPresence();
 
-    http::client()->sync(opts, [this](const mtx::responses::Sync &res, mtx::http::RequestErr err) {
-        // TODO: Initial Sync should include mentions as well...
+    http::client()->sync(
+      opts,
+      [self = QPointer<ChatPage>(this)](const mtx::responses::Sync &res,
+                                        mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, res, err] {
+              if (!self)
+                  return;
 
-        if (err) {
-            const auto error      = QString::fromStdString(err->matrix_error.error);
-            const auto msg        = tr("Please try to login again: %1").arg(error);
-            const auto err_code   = mtx::errors::to_string(err->matrix_error.errcode);
-            const int status_code = static_cast<int>(err->status_code);
+              // TODO: Initial Sync should include mentions as well...
 
-            nhlog::net()->error("initial sync error: {}", err);
+              if (err) {
+                  const auto error      = QString::fromStdString(err->matrix_error.error);
+                  const auto msg        = tr("Please try to login again: %1").arg(error);
+                  const auto err_code   = mtx::errors::to_string(err->matrix_error.errcode);
+                  const int status_code = static_cast<int>(err->status_code);
 
-            // non http related errors
-            if (status_code <= 0 || status_code >= 600) {
-                startInitialSync();
-                return;
-            }
+                  nhlog::net()->error("initial sync error: {}", err);
 
-            switch (status_code) {
-            case 502:
-            case 504:
-            case 524: {
-                startInitialSync();
-                return;
-            }
-            default: {
-                emit dropToLoginPageCb(msg);
-                return;
-            }
-            }
-        }
+                  // non http related errors
+                  if (status_code <= 0 || status_code >= 600) {
+                      self->startInitialSync();
+                      return;
+                  }
 
-        QTimer::singleShot(0, this, [this, res] {
-            nhlog::net()->info("initial sync completed");
-            try {
-                cache::client()->saveState(res);
+                  switch (status_code) {
+                  case 502:
+                  case 504:
+                  case 524: {
+                      self->startInitialSync();
+                      return;
+                  }
+                  default: {
+                      emit self->dropToLoginPageCb(msg);
+                      return;
+                  }
+                  }
+              }
 
-                olm::handle_to_device_messages(res.to_device.events);
+              QTimer::singleShot(0, self.data(), [self, res] {
+                  if (!self)
+                      return;
 
-                emit initializeViews(std::move(res));
+                  nhlog::net()->info("initial sync completed");
+                  try {
+                      cache::client()->saveState(res);
 
-                cache::calculateRoomReadStatus();
-            } catch (const lmdb::error &e) {
-                nhlog::db()->error("failed to save state after initial sync: {}", e.what());
-                startInitialSync();
-                return;
-            }
+                      olm::handle_to_device_messages(res.to_device.events);
 
-            emit trySyncCb();
-            emit contentLoaded();
-        });
-    });
+                      emit self->initializeViews(std::move(res));
+
+                      cache::calculateRoomReadStatus();
+                  } catch (const lmdb::error &e) {
+                      nhlog::db()->error("failed to save state after initial sync: {}", e.what());
+                      self->startInitialSync();
+                      return;
+                  }
+
+                  emit self->trySyncCb();
+                  emit self->contentLoaded();
+              });
+          });
+      });
 }
 
 void
@@ -898,25 +930,32 @@ ChatPage::trySync()
     }
 
     http::client()->sync(
-      opts, [this, since = opts.since](const mtx::responses::Sync &res, mtx::http::RequestErr err) {
-          if (err) {
-              const auto error = QString::fromStdString(err->matrix_error.error);
-              const auto msg   = tr("Please try to login again: %1").arg(error);
+      opts,
+      [self = QPointer<ChatPage>(this), since = opts.since](const mtx::responses::Sync &res,
+                                                            mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, res, err, since] {
+              if (!self)
+                  return;
 
-              if ((http::is_logged_in() &&
-                   (err->matrix_error.errcode == mtx::errors::ErrorCode::M_UNKNOWN_TOKEN ||
-                    err->matrix_error.errcode == mtx::errors::ErrorCode::M_MISSING_TOKEN)) ||
-                  !http::is_logged_in()) {
-                  emit dropToLoginPageCb(msg);
+              if (err) {
+                  const auto error = QString::fromStdString(err->matrix_error.error);
+                  const auto msg   = tr("Please try to login again: %1").arg(error);
+
+                  if ((http::is_logged_in() &&
+                       (err->matrix_error.errcode == mtx::errors::ErrorCode::M_UNKNOWN_TOKEN ||
+                        err->matrix_error.errcode == mtx::errors::ErrorCode::M_MISSING_TOKEN)) ||
+                      !http::is_logged_in()) {
+                      emit self->dropToLoginPageCb(msg);
+                      return;
+                  }
+
+                  nhlog::net()->error("sync error: {}", *err);
+                  emit self->tryDelayedSyncCb();
                   return;
               }
 
-              nhlog::net()->error("sync error: {}", *err);
-              emit tryDelayedSyncCb();
-              return;
-          }
-
-          emit newSyncResponse(res, since);
+              emit self->newSyncResponse(res, since);
+          });
       });
 }
 
@@ -949,12 +988,19 @@ ChatPage::knockRoom(const QString &room,
     http::client()->knock_room(
       room_id,
       via,
-      [this, room_id](const mtx::responses::RoomId &, mtx::http::RequestErr err) {
-          if (err) {
-              emit showNotification(tr("Failed to knock room: %1")
-                                      .arg(QString::fromStdString(err->matrix_error.error)));
-              return;
-          }
+      [self = QPointer<ChatPage>(this)](const mtx::responses::RoomId &,
+                                        mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, err] {
+              if (!self)
+                  return;
+
+              if (err) {
+                  emit self->showNotification(
+                    tr("Failed to knock room: %1")
+                      .arg(QString::fromStdString(err->matrix_error.error)));
+                  return;
+              }
+          });
       },
       reason.toStdString());
 }
@@ -982,24 +1028,32 @@ ChatPage::joinRoomVia(const std::string &room_id,
     http::client()->join_room(
       room_id,
       via,
-      [this, room_id, reason, via](const mtx::responses::RoomId &, mtx::http::RequestErr err) {
-          if (err) {
-              if (err->matrix_error.errcode == mtx::errors::ErrorCode::M_FORBIDDEN)
-                  emit internalKnock(QString::fromStdString(room_id), via, reason, true, true);
-              else
-                  emit showNotification(tr("Failed to join room: %1")
-                                          .arg(QString::fromStdString(err->matrix_error.error)));
-              return;
-          }
+      [self = QPointer<ChatPage>(this), room_id, reason, via](
+        const mtx::responses::RoomId &, mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, room_id, reason, via, err] {
+              if (!self)
+                  return;
 
-          // We remove any invites with the same room_id.
-          try {
-              cache::removeInvite(room_id);
-          } catch (const lmdb::error &e) {
-              emit showNotification(tr("Failed to remove invite: %1").arg(e.what()));
-          }
+              if (err) {
+                  if (err->matrix_error.errcode == mtx::errors::ErrorCode::M_FORBIDDEN)
+                      emit self->internalKnock(
+                        QString::fromStdString(room_id), via, reason, true, true);
+                  else
+                      emit self->showNotification(
+                        tr("Failed to join room: %1")
+                          .arg(QString::fromStdString(err->matrix_error.error)));
+                  return;
+              }
 
-          view_manager_->rooms()->setCurrentRoom(QString::fromStdString(room_id));
+              // We remove any invites with the same room_id.
+              try {
+                  cache::removeInvite(room_id);
+              } catch (const lmdb::error &e) {
+                  emit self->showNotification(tr("Failed to remove invite: %1").arg(e.what()));
+              }
+
+              self->view_manager_->rooms()->setCurrentRoom(QString::fromStdString(room_id));
+          });
       },
       reason.toStdString());
 }
@@ -1021,33 +1075,38 @@ ChatPage::createRoom(const mtx::requests::CreateRoom &req)
 
     http::client()->create_room(
       req,
-      [this, direct, direct_user](const mtx::responses::CreateRoom &res,
-                                  mtx::http::RequestErr err) {
-          if (err) {
-              const auto err_code = mtx::errors::to_string(err->matrix_error.errcode);
-              const auto error    = err->matrix_error.error;
+      [self = QPointer<ChatPage>(this), direct, direct_user](
+        const mtx::responses::CreateRoom &res, mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, direct, direct_user, res, err] {
+              if (!self)
+                  return;
 
-              nhlog::net()->warn("failed to create room: {})", err);
+              if (err) {
+                  const auto err_code = mtx::errors::to_string(err->matrix_error.errcode);
+                  const auto error    = err->matrix_error.error;
 
-              emit showNotification(
-                tr("Room creation failed: %1").arg(QString::fromStdString(error)));
-              return;
-          }
+                  nhlog::net()->warn("failed to create room: {})", err);
 
-          QString newRoomId = QString::fromStdString(res.room_id.to_string());
+                  emit self->showNotification(
+                    tr("Room creation failed: %1").arg(QString::fromStdString(error)));
+                  return;
+              }
 
-          if (direct && !direct_user.empty()) {
-              utils::markRoomAsDirect(newRoomId,
-                                      {RoomMember{
-                                        .user_id      = QString::fromStdString(direct_user),
-                                        .display_name = "",
-                                        .avatar_url   = "",
-                                      }});
-          }
+              QString newRoomId = QString::fromStdString(res.room_id.to_string());
 
-          emit showNotification(tr("Room %1 created.").arg(newRoomId));
-          emit newRoom(newRoomId);
-          emit changeToRoom(newRoomId);
+              if (direct && !direct_user.empty()) {
+                  utils::markRoomAsDirect(newRoomId,
+                                          {RoomMember{
+                                            .user_id      = QString::fromStdString(direct_user),
+                                            .display_name = "",
+                                            .avatar_url   = "",
+                                          }});
+              }
+
+              emit self->showNotification(tr("Room %1 created.").arg(newRoomId));
+              emit self->newRoom(newRoomId);
+              emit self->changeToRoom(newRoomId);
+          });
       });
 }
 
@@ -1056,24 +1115,31 @@ ChatPage::leaveRoom(const QString &room_id, const QString &reason)
 {
     http::client()->leave_room(
       room_id.toStdString(),
-      [this, room_id](const mtx::responses::Empty &, mtx::http::RequestErr err) {
-          if (err) {
-              emit showNotification(tr("Failed to leave room: %1")
-                                      .arg(QString::fromStdString(err->matrix_error.error)));
-              nhlog::net()->error("Failed to leave room '{}': {}", room_id.toStdString(), err);
+      [self = QPointer<ChatPage>(this), room_id](const mtx::responses::Empty &,
+                                                 mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, room_id, err] {
+              if (!self)
+                  return;
 
-              if (err->status_code == 404 &&
-                  err->matrix_error.errcode == mtx::errors::ErrorCode::M_UNKNOWN) {
-                  nhlog::db()->debug(
-                    "Removing invite and room for {}, even though we couldn't leave.",
-                    room_id.toStdString());
-                  cache::client()->removeInvite(room_id.toStdString());
-                  cache::client()->removeRoom(room_id.toStdString());
+              if (err) {
+                  emit self->showNotification(
+                    tr("Failed to leave room: %1")
+                      .arg(QString::fromStdString(err->matrix_error.error)));
+                  nhlog::net()->error("Failed to leave room '{}': {}", room_id.toStdString(), err);
+
+                  if (err->status_code == 404 &&
+                      err->matrix_error.errcode == mtx::errors::ErrorCode::M_UNKNOWN) {
+                      nhlog::db()->debug(
+                        "Removing invite and room for {}, even though we couldn't leave.",
+                        room_id.toStdString());
+                      cache::client()->removeInvite(room_id.toStdString());
+                      cache::client()->removeRoom(room_id.toStdString());
+                  }
+                  return;
               }
-              return;
-          }
 
-          emit leftRoom(room_id);
+              emit self->leftRoom(room_id);
+          });
       },
       reason.toStdString());
 }
@@ -1096,15 +1162,23 @@ ChatPage::inviteUser(const QString &room, QString userid, QString reason)
     http::client()->invite_user(
       room.toStdString(),
       userid.toStdString(),
-      [this, userid, room](const mtx::responses::Empty &, mtx::http::RequestErr err) {
-          if (err) {
-              nhlog::net()->error(
-                "Failed to invite {} to {}: {}", userid.toStdString(), room.toStdString(), *err);
-              emit showNotification(
-                tr("Failed to invite %1 to %2: %3")
-                  .arg(userid, room, QString::fromStdString(err->matrix_error.error)));
-          } else
-              emit showNotification(tr("Invited user: %1").arg(userid));
+      [self = QPointer<ChatPage>(this), userid, room](const mtx::responses::Empty &,
+                                                      mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, userid, room, err] {
+              if (!self)
+                  return;
+
+              if (err) {
+                  nhlog::net()->error("Failed to invite {} to {}: {}",
+                                       userid.toStdString(),
+                                       room.toStdString(),
+                                       *err);
+                  emit self->showNotification(
+                    tr("Failed to invite %1 to %2: %3")
+                      .arg(userid, room, QString::fromStdString(err->matrix_error.error)));
+              } else
+                  emit self->showNotification(tr("Invited user: %1").arg(userid));
+          });
       },
       reason.trimmed().toStdString());
 }
@@ -1127,13 +1201,19 @@ ChatPage::kickUser(const QString &room, QString userid, QString reason)
     http::client()->kick_user(
       room.toStdString(),
       userid.toStdString(),
-      [this, userid, room](const mtx::responses::Empty &, mtx::http::RequestErr err) {
-          if (err) {
-              emit showNotification(
-                tr("Failed to kick %1 from %2: %3")
-                  .arg(userid, room, QString::fromStdString(err->matrix_error.error)));
-          } else
-              emit showNotification(tr("Kicked user: %1").arg(userid));
+      [self = QPointer<ChatPage>(this), userid, room](const mtx::responses::Empty &,
+                                                      mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, userid, room, err] {
+              if (!self)
+                  return;
+
+              if (err) {
+                  emit self->showNotification(
+                    tr("Failed to kick %1 from %2: %3")
+                      .arg(userid, room, QString::fromStdString(err->matrix_error.error)));
+              } else
+                  emit self->showNotification(tr("Kicked user: %1").arg(userid));
+          });
       },
       reason.trimmed().toStdString());
 }
@@ -1156,13 +1236,19 @@ ChatPage::banUser(const QString &room, QString userid, QString reason)
     http::client()->ban_user(
       room.toStdString(),
       userid.toStdString(),
-      [this, userid, room](const mtx::responses::Empty &, mtx::http::RequestErr err) {
-          if (err) {
-              emit showNotification(
-                tr("Failed to ban %1 in %2: %3")
-                  .arg(userid, room, QString::fromStdString(err->matrix_error.error)));
-          } else
-              emit showNotification(tr("Banned user: %1").arg(userid));
+      [self = QPointer<ChatPage>(this), userid, room](const mtx::responses::Empty &,
+                                                      mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, userid, room, err] {
+              if (!self)
+                  return;
+
+              if (err) {
+                  emit self->showNotification(
+                    tr("Failed to ban %1 in %2: %3")
+                      .arg(userid, room, QString::fromStdString(err->matrix_error.error)));
+              } else
+                  emit self->showNotification(tr("Banned user: %1").arg(userid));
+          });
       },
       reason.trimmed().toStdString());
 }
@@ -1179,13 +1265,19 @@ ChatPage::unbanUser(const QString &room, QString userid, QString reason)
     http::client()->unban_user(
       room.toStdString(),
       userid.toStdString(),
-      [this, userid, room](const mtx::responses::Empty &, mtx::http::RequestErr err) {
-          if (err) {
-              emit showNotification(
-                tr("Failed to unban %1 in %2: %3")
-                  .arg(userid, room, QString::fromStdString(err->matrix_error.error)));
-          } else
-              emit showNotification(tr("Unbanned user: %1").arg(userid));
+      [self = QPointer<ChatPage>(this), userid, room](const mtx::responses::Empty &,
+                                                      mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, userid, room, err] {
+              if (!self)
+                  return;
+
+              if (err) {
+                  emit self->showNotification(
+                    tr("Failed to unban %1 in %2: %3")
+                      .arg(userid, room, QString::fromStdString(err->matrix_error.error)));
+              } else
+                  emit self->showNotification(tr("Unbanned user: %1").arg(userid));
+          });
       },
       reason.trimmed().toStdString());
 }
@@ -1253,31 +1345,37 @@ ChatPage::verifyOneTimeKeyCountAfterStartup()
 {
     http::client()->upload_keys(
       olm::client()->create_upload_keys_request(),
-      [this](const mtx::responses::UploadKeys &res, mtx::http::RequestErr err) {
-          if (err) {
-              nhlog::crypto()->warn("failed to update one-time keys: {}", err);
-
-              if (err->status_code < 400 || err->status_code >= 500)
+      [self = QPointer<ChatPage>(this)](const mtx::responses::UploadKeys &res,
+                                        mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, res, err] {
+              if (!self)
                   return;
-          }
 
-          std::map<std::string_view, uint16_t> key_counts;
-          std::uint64_t count = 0;
-          if (auto c = res.one_time_key_counts.find(mtx::crypto::SIGNED_CURVE25519);
-              c == res.one_time_key_counts.end()) {
-              key_counts[mtx::crypto::SIGNED_CURVE25519] = 0;
-          } else {
-              key_counts[mtx::crypto::SIGNED_CURVE25519] =
-                c->second > std::numeric_limits<std::uint16_t>::max()
-                  ? std::numeric_limits<std::uint16_t>::max()
-                  : static_cast<std::uint16_t>(c->second);
-              count = c->second;
-          }
+              if (err) {
+                  nhlog::crypto()->warn("failed to update one-time keys: {}", err);
 
-          nhlog::crypto()->info(
-            "Fetched server key count {} {}", count, mtx::crypto::SIGNED_CURVE25519);
+                  if (err->status_code < 400 || err->status_code >= 500)
+                      return;
+              }
 
-          ensureOneTimeKeyCount(key_counts, std::nullopt);
+              std::map<std::string_view, uint16_t> key_counts;
+              std::uint64_t count = 0;
+              if (auto c = res.one_time_key_counts.find(mtx::crypto::SIGNED_CURVE25519);
+                  c == res.one_time_key_counts.end()) {
+                  key_counts[mtx::crypto::SIGNED_CURVE25519] = 0;
+              } else {
+                  key_counts[mtx::crypto::SIGNED_CURVE25519] =
+                    c->second > std::numeric_limits<std::uint16_t>::max()
+                      ? std::numeric_limits<std::uint16_t>::max()
+                      : static_cast<std::uint16_t>(c->second);
+                  count = c->second;
+              }
+
+              nhlog::crypto()->info(
+                "Fetched server key count {} {}", count, mtx::crypto::SIGNED_CURVE25519);
+
+              self->ensureOneTimeKeyCount(key_counts, std::nullopt);
+          });
       });
 }
 
@@ -1308,21 +1406,26 @@ ChatPage::ensureOneTimeKeyCount(const std::map<std::string_view, uint16_t> &coun
 
             http::client()->upload_keys(
               olm::client()->create_upload_keys_request(),
-              [replace_fallback_key, this](const mtx::responses::UploadKeys &,
-                                           mtx::http::RequestErr err) {
-                  if (err) {
-                      nhlog::crypto()->warn("failed to update one-time keys: {}", err);
-
-                      if (err->status_code < 400 || err->status_code >= 500)
+              [replace_fallback_key, self = QPointer<ChatPage>(this)](
+                const mtx::responses::UploadKeys &, mtx::http::RequestErr err) {
+                  utils::runOnGuiThread([self, replace_fallback_key, err] {
+                      if (!self)
                           return;
-                  }
 
-                  // mark as published anyway, otherwise we may end up in a loop.
-                  olm::mark_keys_as_published();
+                      if (err) {
+                          nhlog::crypto()->warn("failed to update one-time keys: {}", err);
 
-                  if (replace_fallback_key) {
-                      emit startRemoveFallbackKeyTimer();
-                  }
+                          if (err->status_code < 400 || err->status_code >= 500)
+                              return;
+                      }
+
+                      // mark as published anyway, otherwise we may end up in a loop.
+                      olm::mark_keys_as_published();
+
+                      if (replace_fallback_key) {
+                          emit self->startRemoveFallbackKeyTimer();
+                      }
+                  });
               });
         } else if (count->second > 2 * MAX_ONETIME_KEYS) {
             nhlog::crypto()->warn("too many one-time keys, deleting 1");
@@ -1353,15 +1456,22 @@ ChatPage::getProfileInfo()
     const auto userid = utils::localUser().toStdString();
 
     http::client()->get_profile(
-      userid, [this](const mtx::responses::Profile &res, mtx::http::RequestErr err) {
-          if (err) {
-              nhlog::net()->warn("failed to retrieve own profile info");
-              return;
-          }
+      userid,
+      [self = QPointer<ChatPage>(this)](const mtx::responses::Profile &res,
+                                        mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, res, err] {
+              if (!self)
+                  return;
 
-          emit setUserDisplayName(QString::fromStdString(res.display_name));
+              if (err) {
+                  nhlog::net()->warn("failed to retrieve own profile info");
+                  return;
+              }
 
-          emit setUserAvatar(QString::fromStdString(res.avatar_url));
+              emit self->setUserDisplayName(QString::fromStdString(res.display_name));
+
+              emit self->setUserAvatar(QString::fromStdString(res.avatar_url));
+          });
       });
 }
 
@@ -1374,16 +1484,19 @@ ChatPage::getBackupVersion()
     }
 
     http::client()->backup_version(
-      [this](const mtx::responses::backup::BackupVersion &res, mtx::http::RequestErr err) {
-          if (err) {
-              nhlog::net()->warn("Failed to retrieve backup version");
-              if (err->status_code == 404)
-                  cache::client()->deleteBackupVersion();
-              return;
-          }
+      [self = QPointer<ChatPage>(this)](const mtx::responses::backup::BackupVersion &res,
+                                        mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, res, err] {
+              if (!self)
+                  return;
 
-          // switch to UI thread for secrets stuff
-          QTimer::singleShot(0, this, [this, res] {
+              if (err) {
+                  nhlog::net()->warn("Failed to retrieve backup version");
+                  if (err->status_code == 404)
+                      cache::client()->deleteBackupVersion();
+                  return;
+              }
+
               auto auth_data = nlohmann::json::parse(res.auth_data);
 
               if (res.algorithm == "m.megolm_backup.v1.curve25519-aes-sha2") {
@@ -1415,7 +1528,7 @@ ChatPage::getBackupVersion()
                   cache::client()->saveBackupVersion(data);
 
                   if (!oldBackupVersion || oldBackupVersion->version != data.version) {
-                      view_manager_->rooms()->refetchOnlineKeyBackupKeys();
+                      self->view_manager_->rooms()->refetchOnlineKeyBackupKeys();
                   }
               } else {
                   nhlog::crypto()->info("Unsupported key backup algorithm: {}", res.algorithm);
@@ -1428,16 +1541,23 @@ ChatPage::getBackupVersion()
 void
 ChatPage::initiateLogout()
 {
-    http::client()->logout([this](const mtx::responses::Logout &, mtx::http::RequestErr err) {
-        if (err) {
-            // TODO: handle special errors
-            emit contentLoaded();
-            nhlog::net()->warn("failed to logout: {}", err);
-            return;
-        }
+    http::client()->logout(
+      [self = QPointer<ChatPage>(this)](const mtx::responses::Logout &,
+                                        mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, err] {
+              if (!self)
+                  return;
 
-        emit loggedOut();
-    });
+              if (err) {
+                  // TODO: handle special errors
+                  emit self->contentLoaded();
+                  nhlog::net()->warn("failed to logout: {}", err);
+                  return;
+              }
+
+              emit self->loggedOut();
+          });
+      });
 }
 
 template<typename T>

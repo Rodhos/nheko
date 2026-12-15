@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <QDesktopServices>
+#include <QPointer>
 
 #include <set>
 
@@ -17,6 +18,7 @@
 #include "MatrixClient.h"
 #include "SSOHandler.h"
 #include "UserSettingsPage.h"
+#include "Utils.h"
 
 using namespace mtx::identifiers;
 
@@ -100,39 +102,45 @@ LoginPage::onMatrixIdEntered()
         emit homeserverChanged();
 
         http::client()->well_known(
-          [this, orginal_hostname = user.hostname()](const mtx::responses::WellKnown &res,
-                                                     mtx::http::RequestErr err) {
-              // Ignore if server changed
-              auto currentUser = parse<User>(mxid_.toStdString());
-              if (currentUser.hostname() != orginal_hostname)
-                  return;
+          [self = QPointer<LoginPage>(this), orginal_hostname = user.hostname()](
+            const mtx::responses::WellKnown &res, mtx::http::RequestErr err) {
+              utils::runOnGuiThread([self, orginal_hostname, res, err] {
+                  if (!self)
+                      return;
 
-              if (err) {
-                  if (err->status_code == 404) {
-                      nhlog::net()->info("Autodiscovery: No .well-known.");
-                      checkHomeserverVersion();
+                  // Ignore if server changed
+                  auto currentUser = parse<User>(self->mxid_.toStdString());
+                  if (currentUser.hostname() != orginal_hostname)
+                      return;
+
+                  if (err) {
+                      if (err->status_code == 404) {
+                          nhlog::net()->info("Autodiscovery: No .well-known.");
+                          self->checkHomeserverVersion();
+                          return;
+                      }
+
+                      if (!err->parse_error.empty()) {
+                          emit self->versionErrorCb(
+                            tr("Autodiscovery failed. Received malformed response."));
+                          nhlog::net()->error("Autodiscovery failed. Received malformed response. {}",
+                                              err->parse_error);
+                          return;
+                      }
+
+                      emit self->versionErrorCb(tr("Autodiscovery failed. Unknown error when "
+                                                   "requesting .well-known."));
+                      nhlog::net()->error("Autodiscovery failed. Unknown error when "
+                                          "requesting .well-known. {}",
+                                          *err);
                       return;
                   }
 
-                  if (!err->parse_error.empty()) {
-                      emit versionErrorCb(tr("Autodiscovery failed. Received malformed response."));
-                      nhlog::net()->error("Autodiscovery failed. Received malformed response. {}",
-                                          err->parse_error);
-                      return;
-                  }
-
-                  emit versionErrorCb(tr("Autodiscovery failed. Unknown error when "
-                                         "requesting .well-known."));
-                  nhlog::net()->error("Autodiscovery failed. Unknown error when "
-                                      "requesting .well-known. {}",
-                                      *err);
-                  return;
-              }
-
-              nhlog::net()->info("Autodiscovery: Discovered '" + res.homeserver.base_url + "'");
-              http::client()->set_server(res.homeserver.base_url);
-              emit homeserverChanged();
-              checkHomeserverVersion();
+                  nhlog::net()->info("Autodiscovery: Discovered '" + res.homeserver.base_url + "'");
+                  http::client()->set_server(res.homeserver.base_url);
+                  emit self->homeserverChanged();
+                  self->checkHomeserverVersion();
+              });
           });
     }
 }
@@ -150,91 +158,103 @@ LoginPage::checkHomeserverVersion()
         return;
     }
 
-    http::client()->versions([this](const mtx::responses::Versions &versions,
-                                    mtx::http::RequestErr err) {
-        if (err) {
-            if (err->status_code == 404) {
-                emit versionErrorCb(tr("The required endpoints were not found. "
-                                       "Possibly not a Matrix server."));
+    http::client()->versions([self = QPointer<LoginPage>(this)](
+                               const mtx::responses::Versions &versions,
+                               mtx::http::RequestErr err) {
+        utils::runOnGuiThread([self, versions, err] {
+            if (!self)
                 return;
-            }
 
-            if (!err->parse_error.empty()) {
-                emit versionErrorCb(tr("Received malformed response. Make sure "
-                                       "the homeserver domain is valid."));
-                return;
-            }
-
-            nhlog::net()->error("Error requesting versions: {}", *err);
-
-            emit versionErrorCb(
-              tr("An unknown error occured. Make sure the homeserver domain is valid."));
-            return;
-        }
-
-        if (std::find_if(
-              versions.versions.cbegin(), versions.versions.cend(), [](const std::string &v) {
-                  static const std::set<std::string_view, std::less<>> supported{
-                    "v1.1",
-                    "v1.2",
-                    "v1.3",
-                    "v1.4",
-                    "v1.5",
-                    "v1.6",
-                    "v1.7",
-                    "v1.8",
-                    "v1.9",
-                    "v1.10",
-                  };
-                  return supported.count(v) != 0;
-              }) == versions.versions.cend()) {
-            emit versionErrorCb(
-              tr("The selected server does not support a version of the Matrix protocol, that this "
-                 "client understands (%1 to %2). You can't sign in.")
-                .arg(u"v1.1", u"v1.10"));
-            return;
-        }
-
-        http::client()->get_login([this](mtx::responses::LoginFlows flows,
-                                         mtx::http::RequestErr err) {
-            if (err || flows.flows.empty())
-                emit versionOkCb(true, false, {});
-
-            QVariantList idps;
-            bool ssoSupported      = false;
-            bool passwordSupported = false;
-            for (const auto &flow : flows.flows) {
-                if (flow.type == mtx::user_interactive::auth_types::sso) {
-                    ssoSupported = true;
-
-                    for (const auto &idp : flow.identity_providers) {
-                        SSOProvider prov;
-                        if (idp.brand == "apple")
-                            prov.name_ = tr("Sign in with Apple");
-                        else if (idp.brand == "facebook")
-                            prov.name_ = tr("Continue with Facebook");
-                        else if (idp.brand == "google")
-                            prov.name_ = tr("Sign in with Google");
-                        else if (idp.brand == "twitter")
-                            prov.name_ = tr("Sign in with Twitter");
-                        else
-                            prov.name_ = tr("Login using %1").arg(QString::fromStdString(idp.name));
-
-                        prov.avatarUrl_ = QString::fromStdString(idp.icon);
-                        prov.id_        = QString::fromStdString(idp.id);
-                        idps.push_back(QVariant::fromValue(prov));
-                    }
-
-                    if (flow.identity_providers.empty()) {
-                        SSOProvider prov;
-                        prov.name_ = tr("SSO LOGIN");
-                        idps.push_back(QVariant::fromValue(prov));
-                    }
-                } else if (flow.type == mtx::user_interactive::auth_types::password) {
-                    passwordSupported = true;
+            if (err) {
+                if (err->status_code == 404) {
+                    emit self->versionErrorCb(tr("The required endpoints were not found. "
+                                                 "Possibly not a Matrix server."));
+                    return;
                 }
+
+                if (!err->parse_error.empty()) {
+                    emit self->versionErrorCb(tr("Received malformed response. Make sure "
+                                                 "the homeserver domain is valid."));
+                    return;
+                }
+
+                nhlog::net()->error("Error requesting versions: {}", *err);
+
+                emit self->versionErrorCb(
+                  tr("An unknown error occured. Make sure the homeserver domain is valid."));
+                return;
             }
-            emit versionOkCb(passwordSupported, ssoSupported, idps);
+
+            if (std::find_if(
+                  versions.versions.cbegin(), versions.versions.cend(), [](const std::string &v) {
+                      static const std::set<std::string_view, std::less<>> supported{
+                        "v1.1",
+                        "v1.2",
+                        "v1.3",
+                        "v1.4",
+                        "v1.5",
+                        "v1.6",
+                        "v1.7",
+                        "v1.8",
+                        "v1.9",
+                        "v1.10",
+                      };
+                      return supported.count(v) != 0;
+                  }) == versions.versions.cend()) {
+                emit self->versionErrorCb(
+                  tr("The selected server does not support a version of the Matrix protocol, that "
+                     "this client understands (%1 to %2). You can't sign in.")
+                    .arg(u"v1.1", u"v1.10"));
+                return;
+            }
+
+            http::client()->get_login([self](mtx::responses::LoginFlows flows,
+                                             mtx::http::RequestErr err) {
+                utils::runOnGuiThread([self, flows, err] {
+                    if (!self)
+                        return;
+
+                    if (err || flows.flows.empty())
+                        emit self->versionOkCb(true, false, {});
+
+                    QVariantList idps;
+                    bool ssoSupported      = false;
+                    bool passwordSupported = false;
+                    for (const auto &flow : flows.flows) {
+                        if (flow.type == mtx::user_interactive::auth_types::sso) {
+                            ssoSupported = true;
+
+                            for (const auto &idp : flow.identity_providers) {
+                                SSOProvider prov;
+                                if (idp.brand == "apple")
+                                    prov.name_ = tr("Sign in with Apple");
+                                else if (idp.brand == "facebook")
+                                    prov.name_ = tr("Continue with Facebook");
+                                else if (idp.brand == "google")
+                                    prov.name_ = tr("Sign in with Google");
+                                else if (idp.brand == "twitter")
+                                    prov.name_ = tr("Sign in with Twitter");
+                                else
+                                    prov.name_ = tr("Login using %1")
+                                                   .arg(QString::fromStdString(idp.name));
+
+                                prov.avatarUrl_ = QString::fromStdString(idp.icon);
+                                prov.id_        = QString::fromStdString(idp.id);
+                                idps.push_back(QVariant::fromValue(prov));
+                            }
+
+                            if (flow.identity_providers.empty()) {
+                                SSOProvider prov;
+                                prov.name_ = tr("SSO LOGIN");
+                                idps.push_back(QVariant::fromValue(prov));
+                            }
+                        } else if (flow.type == mtx::user_interactive::auth_types::password) {
+                            passwordSupported = true;
+                        }
+                    }
+                    emit self->versionOkCb(passwordSupported, ssoSupported, idps);
+                });
+            });
         });
     });
 }
@@ -291,23 +311,29 @@ LoginPage::onLoginButtonClicked(LoginMethod loginMethod,
           user.localpart(),
           password.toStdString(),
           deviceName.trimmed().isEmpty() ? initialDeviceName_() : deviceName.toStdString(),
-          [this](const mtx::responses::Login &res, mtx::http::RequestErr err) {
-              if (err) {
-                  auto error = err->matrix_error.error;
-                  if (error.empty())
-                      error = err->parse_error;
+          [self = QPointer<LoginPage>(this)](const mtx::responses::Login &res,
+                                             mtx::http::RequestErr err) {
+              utils::runOnGuiThread([self, res, err] {
+                  if (!self)
+                      return;
 
-                  showError(QString::fromStdString(error));
-                  return;
-              }
+                  if (err) {
+                      auto error = err->matrix_error.error;
+                      if (error.empty())
+                          error = err->parse_error;
 
-              if (res.well_known) {
-                  http::client()->set_server(res.well_known->homeserver.base_url);
-                  nhlog::net()->info("Login requested to use server: " +
-                                     res.well_known->homeserver.base_url);
-              }
+                      self->showError(QString::fromStdString(error));
+                      return;
+                  }
 
-              emit loginOk(res);
+                  if (res.well_known) {
+                      http::client()->set_server(res.well_known->homeserver.base_url);
+                      nhlog::net()->info("Login requested to use server: " +
+                                         res.well_known->homeserver.base_url);
+                  }
+
+                  emit self->loginOk(res);
+              });
           });
     } else {
         auto sso = new SSOHandler();
@@ -322,20 +348,28 @@ LoginPage::onLoginButtonClicked(LoginMethod loginMethod,
                                                         ? initialDeviceName_()
                                                         : deviceName.toStdString();
                     http::client()->login(
-                      req, [this](const mtx::responses::Login &res, mtx::http::RequestErr err) {
-                          if (err) {
-                              showError(QString::fromStdString(err->matrix_error.error));
-                              emit errorOccurred();
-                              return;
-                          }
+                      req,
+                      [self = QPointer<LoginPage>(this)](const mtx::responses::Login &res,
+                                                         mtx::http::RequestErr err) {
+                          utils::runOnGuiThread([self, res, err] {
+                              if (!self)
+                                  return;
 
-                          if (res.well_known) {
-                              http::client()->set_server(res.well_known->homeserver.base_url);
-                              nhlog::net()->info("Login requested to use server: " +
-                                                 res.well_known->homeserver.base_url);
-                          }
+                              if (err) {
+                                  self->showError(
+                                    QString::fromStdString(err->matrix_error.error));
+                                  emit self->errorOccurred();
+                                  return;
+                              }
 
-                          emit loginOk(res);
+                              if (res.well_known) {
+                                  http::client()->set_server(res.well_known->homeserver.base_url);
+                                  nhlog::net()->info("Login requested to use server: " +
+                                                     res.well_known->homeserver.base_url);
+                              }
+
+                              emit self->loginOk(res);
+                          });
                       });
                     sso->deleteLater();
                 });
