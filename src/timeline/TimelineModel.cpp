@@ -2088,10 +2088,22 @@ TimelineModel::saveMedia(const QString &eventId) const
         dialogTitle = tr("Save file");
     }
 
+    const auto kind   = mediaKindForEvent(eventType);
+    const auto suffix = kind ? media_filename::safeSuffixFor(mimeType, *kind) : std::nullopt;
+    if (!kind || !suffix) {
+        nhlog::net()->warn("Refusing to save media for event {} with unsafe mimetype '{}'",
+                           eventId.toStdString(),
+                           mimeType.toStdString());
+        if (auto *page = ChatPage::instance())
+            emit page->showNotification(tr("Cannot save file: its type is not allowed."));
+        return false;
+    }
+
+    const QString safeFilename = media_filename::safeSaveFilename(originalFilename, *suffix);
     const QString filterString = QMimeDatabase().mimeTypeForName(mimeType).filterString();
     const QString downloadsFolder =
       QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-    const QString openLocation = downloadsFolder + "/" + originalFilename;
+    const QString openLocation = QDir(downloadsFolder).filePath(safeFilename);
 
     const QString filename =
       QFileDialog::getSaveFileName(nullptr, dialogTitle, openLocation, filterString);

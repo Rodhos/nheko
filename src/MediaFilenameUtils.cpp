@@ -4,7 +4,10 @@
 
 #include "MediaFilenameUtils.h"
 
+#include <algorithm>
+
 #include <QHash>
+#include <QSet>
 #include <QStringLiteral>
 
 namespace {
@@ -126,6 +129,111 @@ media_filename::safeCacheSuffix(const QString &mimeType)
     }
 
     return QStringLiteral("bin");
+}
+
+QString
+media_filename::sanitizeFilename(const QString &filename)
+{
+    const qsizetype separator =
+      std::max(filename.lastIndexOf(QLatin1Char('/')), filename.lastIndexOf(QLatin1Char('\\')));
+    const QString component = filename.mid(separator + 1);
+
+    QString cleaned;
+    cleaned.reserve(component.size());
+    for (const QChar c : component) {
+        if (c.category() == QChar::Other_Control || c.category() == QChar::Other_Format)
+            continue;
+        if (c == QLatin1Char('<') || c == QLatin1Char('>') || c == QLatin1Char(':') ||
+            c == QLatin1Char('"') || c == QLatin1Char('|') || c == QLatin1Char('?') ||
+            c == QLatin1Char('*') || c == QLatin1Char('/') || c == QLatin1Char('\\'))
+            cleaned.append(QLatin1Char('_'));
+        else
+            cleaned.append(c);
+    }
+
+    qsizetype start = 0;
+    while (start < cleaned.size() &&
+           (cleaned.at(start).isSpace() || cleaned.at(start) == QLatin1Char('.')))
+        ++start;
+    qsizetype end = cleaned.size();
+    while (end > start &&
+           (cleaned.at(end - 1).isSpace() || cleaned.at(end - 1) == QLatin1Char('.')))
+        --end;
+    cleaned = cleaned.mid(start, end - start);
+
+    if (cleaned.isEmpty())
+        return {};
+
+    static const QSet<QString> reserved{
+      QStringLiteral("CON"),  QStringLiteral("PRN"),  QStringLiteral("AUX"),
+      QStringLiteral("NUL"),  QStringLiteral("COM1"), QStringLiteral("COM2"),
+      QStringLiteral("COM3"), QStringLiteral("COM4"), QStringLiteral("COM5"),
+      QStringLiteral("COM6"), QStringLiteral("COM7"), QStringLiteral("COM8"),
+      QStringLiteral("COM9"), QStringLiteral("LPT1"), QStringLiteral("LPT2"),
+      QStringLiteral("LPT3"), QStringLiteral("LPT4"), QStringLiteral("LPT5"),
+      QStringLiteral("LPT6"), QStringLiteral("LPT7"), QStringLiteral("LPT8"),
+      QStringLiteral("LPT9"),
+    };
+    const qsizetype dot = cleaned.indexOf(QLatin1Char('.'));
+    const QString stem  = (dot < 0 ? cleaned : cleaned.left(dot)).toUpper();
+    if (reserved.contains(stem))
+        cleaned.prepend(QLatin1Char('_'));
+
+    return cleaned;
+}
+
+QString
+media_filename::safeSaveFilename(const QString &filename, const QString &suffix)
+{
+    const QString safeSuffix = isSafeSuffix(suffix) ? suffix : QStringLiteral("bin");
+    QString base             = sanitizeFilename(filename);
+    if (base.isEmpty())
+        base = QStringLiteral("file");
+
+    const qsizetype dot = base.lastIndexOf(QLatin1Char('.'));
+    if (dot > 0) {
+        const QString currentSuffix = base.mid(dot + 1);
+        if (currentSuffix.compare(safeSuffix, Qt::CaseInsensitive) == 0)
+            return base.left(dot + 1) + safeSuffix;
+        base.truncate(dot);
+    }
+
+    while (base.endsWith(QLatin1Char('.')) || base.endsWith(QLatin1Char(' ')))
+        base.chop(1);
+    if (base.isEmpty())
+        base = QStringLiteral("file");
+
+    return base + QLatin1Char('.') + safeSuffix;
+}
+
+QString
+media_filename::safeImageFilename(const QString &filename)
+{
+    QString name = sanitizeFilename(filename);
+    if (name.isEmpty())
+        return QStringLiteral("image");
+
+    const qsizetype dot = name.lastIndexOf(QLatin1Char('.'));
+    if (dot > 0) {
+        const QString suffix = name.mid(dot + 1).toLower();
+        bool allowed         = false;
+        const auto &map      = suffixMap(Kind::Image);
+        for (auto it = map.cbegin(); it != map.cend(); ++it) {
+            if (it.value() == suffix) {
+                allowed = true;
+                break;
+            }
+        }
+        if (!allowed)
+            name.truncate(dot);
+    }
+
+    while (name.endsWith(QLatin1Char('.')) || name.endsWith(QLatin1Char(' ')))
+        name.chop(1);
+    if (name.isEmpty())
+        return QStringLiteral("image");
+
+    return name;
 }
 
 bool

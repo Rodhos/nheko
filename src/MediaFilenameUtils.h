@@ -31,6 +31,19 @@ safeSuffixFor(const QString &mimeType, Kind kind);
 QString
 safeCacheSuffix(const QString &mimeType);
 
+//! Reduce a sender-provided filename to a single safe path component.
+//! Returns an empty string if no usable name remains.
+QString
+sanitizeFilename(const QString &filename);
+
+//! Build a safe filename with the given allowlisted suffix.
+QString
+safeSaveFilename(const QString &filename, const QString &suffix);
+
+//! Build a safe image filename, keeping only allowlisted image suffixes.
+QString
+safeImageFilename(const QString &filename);
+
 //! Files and non-media types require explicit user confirmation before opening externally.
 bool
 requiresExternalOpenConfirmation(const QString &mimeType, Kind kind);

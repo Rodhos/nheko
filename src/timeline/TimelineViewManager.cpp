@@ -6,6 +6,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDir>
 #include <QFileDialog>
 #include <QMimeData>
 #include <QPointer>
@@ -27,6 +28,7 @@
 #include "Logging.h"
 #include "MainWindow.h"
 #include "MatrixClient.h"
+#include "MediaFilenameUtils.h"
 #include "MediaUrlUtils.h"
 #include "MemberList.h"
 #include "RoomsModel.h"
@@ -339,9 +341,16 @@ TimelineViewManager::openImagePackSettings(QString roomid)
 void
 TimelineViewManager::saveMedia(QString mxcUrl)
 {
+    if (!media_url::isValidMxcUri(mxcUrl)) {
+        nhlog::net()->warn("Refusing to save media with invalid mxc URI");
+        return;
+    }
+
+    const QString safeFilename =
+      media_filename::safeImageFilename(mxcUrl.split(u'/').constLast());
     const QString downloadsFolder =
       QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-    const QString openLocation = downloadsFolder + "/" + mxcUrl.split(u'/').constLast();
+    const QString openLocation = QDir(downloadsFolder).filePath(safeFilename);
 
     const QString filename = QFileDialog::getSaveFileName(nullptr, {}, openLocation);
 
