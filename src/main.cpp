@@ -32,6 +32,7 @@
 #include "Logging.h"
 #include "MainWindow.h"
 #include "MatrixClient.h"
+#include "MediaFileUtils.h"
 #include "Utils.h"
 #include "config/nheko.h"
 
@@ -315,6 +316,8 @@ main(int argc, char *argv[])
 
     createStandardDirectory(QStandardPaths::CacheLocation);
     createStandardDirectory(QStandardPaths::AppDataLocation);
+    media_files::cleanupLegacyMediaCache(
+      QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
 
     registerSignalHandlers();
 

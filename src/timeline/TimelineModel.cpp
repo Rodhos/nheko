@@ -5,19 +5,24 @@
 #include "TimelineModel.h"
 
 #include <algorithm>
+#include <optional>
 #include <thread>
 #include <type_traits>
 #include <utility>
 
 #include <QClipboard>
 #include <QDesktopServices>
+#include <QDir>
+#include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QMimeData>
 #include <QMimeDatabase>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QThreadPool>
 #include <QVariant>
 
 #include <nlohmann/json.hpp>
@@ -30,6 +35,8 @@
 #include "Logging.h"
 #include "MainWindow.h"
 #include "MatrixClient.h"
+#include "MediaFileUtils.h"
+#include "MediaFilenameUtils.h"
 #include "ReadReceiptsModel.h"
 #include "RoomlistModel.h"
 #include "TimelineViewManager.h"
@@ -181,6 +188,25 @@ struct RoomEventType
     // ::EventType::Type operator()(const Event<mtx::events::msg::Location> &e) { return
     // ::EventType::LocationMessage; }
 };
+
+std::optional<media_filename::Kind>
+mediaKindForEvent(qml_mtx_events::EventType eventType)
+{
+    using qml_mtx_events::EventType;
+    switch (eventType) {
+    case EventType::ImageMessage:
+    case EventType::Sticker:
+        return media_filename::Kind::Image;
+    case EventType::VideoMessage:
+        return media_filename::Kind::Video;
+    case EventType::AudioMessage:
+        return media_filename::Kind::Audio;
+    case EventType::FileMessage:
+        return media_filename::Kind::File;
+    default:
+        return std::nullopt;
+    }
+}
 }
 
 qml_mtx_events::EventType
@@ -1986,8 +2012,52 @@ TimelineModel::addPendingMessage(mtx::events::collections::TimelineEvents event)
 void
 TimelineModel::openMedia(const QString &eventId)
 {
-    cacheMedia(eventId, [](const QString &filename) {
-        QDesktopServices::openUrl(QUrl::fromLocalFile(filename));
+    auto event = events.get(eventId.toStdString(), "");
+    if (!event)
+        return;
+
+    const QString mimeType = QString::fromStdString(mtx::accessors::mimetype(*event));
+    const auto kind        = mediaKindForEvent(toRoomEventType(*event));
+    if (!kind) {
+        nhlog::net()->warn("Refusing to open media for event {} with unsupported type",
+                           eventId.toStdString());
+        if (auto *page = ChatPage::instance())
+            emit page->showNotification(tr("Cannot open file: unsupported event type."));
+        return;
+    }
+
+    if (!media_filename::safeSuffixFor(mimeType, *kind)) {
+        nhlog::net()->warn("Refusing to open media for event {} with unsafe mimetype '{}'",
+                           eventId.toStdString(),
+                           mimeType.toStdString());
+        if (auto *page = ChatPage::instance())
+            emit page->showNotification(
+              tr("Cannot open file: its type is not allowed for external opening."));
+        return;
+    }
+
+    if (media_filename::requiresExternalOpenConfirmation(mimeType, *kind)) {
+        emit externalOpenConfirmationRequested(eventId);
+        return;
+    }
+
+    openMediaConfirmed(eventId);
+}
+
+void
+TimelineModel::openMediaConfirmed(const QString &eventId)
+{
+    cacheMedia(eventId, [eventId](const QString &filename) {
+        const QFileInfo info(filename);
+        const QString tempDir = QDir(media_files::privateTempDirectory()).canonicalPath();
+        if (!info.exists() || !info.isFile() || info.isSymLink() || tempDir.isEmpty() ||
+            !info.canonicalFilePath().startsWith(tempDir + QLatin1Char('/'))) {
+            nhlog::ui()->warn("Refusing to open invalid media file for event {}: {}",
+                              eventId.toStdString(),
+                              filename.toStdString());
+            return;
+        }
+        QDesktopServices::openUrl(QUrl::fromLocalFile(info.canonicalFilePath()));
     });
 }
 
@@ -2143,41 +2213,120 @@ TimelineModel::cacheMedia(const QString &eventId,
         return;
     }
 
-    QString suffix = QMimeDatabase().mimeTypeForName(mimeType).preferredSuffix();
+    const auto kind = mediaKindForEvent(toRoomEventType(*event));
+    if (!kind) {
+        nhlog::net()->warn("Refusing to cache media for event {} with unsupported type",
+                           eventId.toStdString());
+        if (auto *page = ChatPage::instance())
+            emit page->showNotification(tr("Cannot open file: unsupported event type."));
+        return;
+    }
 
-    const auto url  = mxcUrl.toStdString();
-    const auto name = QString(mxcUrl).remove(QStringLiteral("mxc://"));
-    QFileInfo filename(QStringLiteral("%1/media_cache/%2.%3")
-                         .arg(QStandardPaths::writableLocation(QStandardPaths::CacheLocation),
-                              QString::fromUtf8(name.toUtf8().toBase64(
-                                QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)),
-                              suffix));
-    if (QDir::cleanPath(filename.filePath()) != filename.filePath()) {
+    const auto suffix = media_filename::safeSuffixFor(mimeType, *kind);
+    if (!suffix) {
+        nhlog::net()->warn("Refusing to open media for event {} with unsafe mimetype '{}'",
+                           eventId.toStdString(),
+                           mimeType.toStdString());
+        if (auto *page = ChatPage::instance())
+            emit page->showNotification(
+              tr("Cannot open file: its type is not allowed for external opening."));
+        return;
+    }
+
+    const auto url     = mxcUrl.toStdString();
+    const auto name    = QString(mxcUrl).remove(QStringLiteral("mxc://"));
+    const auto encoded = QString::fromUtf8(
+      name.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+    const QString cacheDir =
+      QStringLiteral("%1/media_cache/encrypted")
+        .arg(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+    if (!QDir().mkpath(cacheDir)) {
+        nhlog::net()->warn("Failed to create media cache directory {}", cacheDir.toStdString());
+        return;
+    }
+    QFile::setPermissions(cacheDir,
+                          QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+
+    const QString tempDir = media_files::privateTempDirectory();
+    if (tempDir.isEmpty()) {
+        nhlog::net()->warn("Failed to create private media temp directory");
+        return;
+    }
+
+    const QString cachePath = QStringLiteral("%1/%2.%3").arg(cacheDir, encoded, *suffix);
+    const QString tempPath  = QStringLiteral("%1/%2.%3").arg(tempDir, encoded, *suffix);
+    if (QDir::cleanPath(cachePath) != cachePath || QDir::cleanPath(tempPath) != tempPath) {
         nhlog::net()->warn("mxcUrl '{}' is not safe, not downloading file", url);
         return;
     }
 
-    QDir().mkpath(filename.path());
+    auto deliver = [self = QPointer<TimelineModel>(this), callback, mxcUrl](const QString &path) {
+        utils::runOnGuiThread([self, callback, mxcUrl, path] {
+            if (callback) {
+                callback(path);
+            }
 
-    if (filename.isReadable()) {
+            if (!self)
+                return;
 #if defined(Q_OS_WIN)
-        emit mediaCached(mxcUrl, filename.filePath());
+            emit self->mediaCached(mxcUrl, path);
 #else
-        emit mediaCached(mxcUrl, "file://" + filename.filePath());
+            emit self->mediaCached(mxcUrl, "file://" + path);
 #endif
-        if (callback) {
-            callback(filename.filePath());
+        });
+    };
+
+    const QFileInfo tempInfo(tempPath);
+    if (tempInfo.exists() && tempInfo.isFile() && !tempInfo.isSymLink() && tempInfo.isReadable()) {
+        deliver(tempPath);
+        return;
+    }
+
+    auto decryptAndWriteTemp = [encryptionInfo](const QByteArray &raw, const QString &path) {
+        try {
+            QByteArray plain = raw;
+            if (encryptionInfo) {
+                std::string temp(raw.constData(), raw.size());
+                temp = mtx::crypto::to_string(
+                  mtx::crypto::decrypt_file(temp, encryptionInfo.value()));
+                plain = QByteArray(temp.data(), static_cast<int>(temp.size()));
+            }
+            if (!media_files::writePrivateFile(path, plain))
+                return false;
+            utils::markFileAsFromWeb(path);
+            return true;
+        } catch (const std::exception &e) {
+            nhlog::ui()->warn("Error while decrypting media: {}", e.what());
+            QFile::remove(path);
+            return false;
         }
+    };
+
+    const QFileInfo cacheInfo(cachePath);
+    if (cacheInfo.exists() && cacheInfo.isFile() && !cacheInfo.isSymLink() &&
+        cacheInfo.isReadable()) {
+        QThreadPool::globalInstance()->start(
+          [cachePath, tempPath, decryptAndWriteTemp, deliver] {
+              QFile file(cachePath);
+              if (!file.open(QIODevice::ReadOnly)) {
+                  nhlog::net()->warn("Failed to read cached media {}",
+                                     cachePath.toStdString());
+                  return;
+              }
+              const QByteArray raw = file.readAll();
+              file.close();
+              if (decryptAndWriteTemp(raw, tempPath))
+                  deliver(tempPath);
+          });
         return;
     }
 
     http::client()->download(
       url,
-      [self = QPointer<TimelineModel>(this), callback, mxcUrl, filename, url, encryptionInfo](
-        const std::string &data,
-        const std::string &,
-        const std::string &,
-        mtx::http::RequestErr err) {
+      [cachePath, tempPath, url, decryptAndWriteTemp, deliver](const std::string &data,
+                                                               const std::string &,
+                                                               const std::string &,
+                                                               mtx::http::RequestErr err) {
           if (err) {
               nhlog::net()->warn("failed to retrieve image {}: {} {}",
                                  url,
@@ -2186,45 +2335,16 @@ TimelineModel::cacheMedia(const QString &eventId,
               return;
           }
 
-          try {
-              auto temp = data;
-              if (encryptionInfo)
-                  temp =
-                    mtx::crypto::to_string(mtx::crypto::decrypt_file(temp, encryptionInfo.value()));
+          const QByteArray raw(data.data(), static_cast<int>(data.size()));
+          if (media_files::writePrivateFile(cachePath, raw))
+              utils::markFileAsFromWeb(cachePath);
+          else
+              nhlog::net()->warn("Failed to cache media {} at {}",
+                                 url,
+                                 cachePath.toStdString());
 
-              QFile file(filename.filePath());
-
-              if (!file.open(QIODevice::WriteOnly))
-                  return;
-
-              if (file.write(QByteArray(temp.data(), (int)temp.size())) !=
-                  static_cast<qint64>(temp.size())) {
-                  nhlog::ui()->warn("Error while saving file to: {}",
-                                    filename.filePath().toStdString());
-                  file.close();
-                  QFile::remove(filename.filePath());
-                  return;
-              }
-              file.close();
-          } catch (const std::exception &e) {
-              nhlog::ui()->warn("Error while saving file to: {}", e.what());
-              QFile::remove(filename.filePath());
-              return;
-          }
-
-          utils::runOnGuiThread([self, callback, mxcUrl, path = filename.filePath()] {
-              if (callback) {
-                  callback(path);
-              }
-
-              if (!self)
-                  return;
-#if defined(Q_OS_WIN)
-              emit self->mediaCached(mxcUrl, path);
-#else
-              emit self->mediaCached(mxcUrl, "file://" + path);
-#endif
-          });
+          if (decryptAndWriteTemp(raw, tempPath))
+              deliver(tempPath);
       });
 }
 
