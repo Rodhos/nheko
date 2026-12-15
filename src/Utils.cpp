@@ -1360,14 +1360,18 @@ utils::restoreCombobox(QComboBox *combo, const QString &value)
 static void
 limitDecodedSize(QImageReader &reader, const QSize &maxSize)
 {
-    if (!maxSize.isValid())
+    if (maxSize.width() <= 0 && maxSize.height() <= 0)
         return;
 
     const auto originalSize = reader.size();
-    if (!originalSize.isValid())
+    if (originalSize.isEmpty())
         return;
 
-    const auto scaledSize = originalSize.scaled(maxSize, Qt::KeepAspectRatio);
+    const QSize effectiveMaxSize(maxSize.width() > 0 ? maxSize.width() : originalSize.width(),
+                                 maxSize.height() > 0 ? maxSize.height() : originalSize.height());
+
+    const auto scaled     = originalSize.scaled(effectiveMaxSize, Qt::KeepAspectRatio);
+    const QSize scaledSize(qMax(1, scaled.width()), qMax(1, scaled.height()));
     if (scaledSize.width() < originalSize.width() || scaledSize.height() < originalSize.height())
         reader.setScaledSize(scaledSize);
 }

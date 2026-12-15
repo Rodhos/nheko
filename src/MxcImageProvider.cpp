@@ -166,8 +166,20 @@ clipRadius(QImage img, double radius)
 static QImage
 scaleToRequestedSize(QImage img, const QSize &requestedSize)
 {
-    if (img.isNull() || !requestedSize.isValid())
+    if (img.isNull() || (requestedSize.width() <= 0 && requestedSize.height() <= 0))
         return img;
+
+    if (requestedSize.width() <= 0) {
+        if (img.height() <= requestedSize.height())
+            return img;
+        return img.scaledToHeight(requestedSize.height(), Qt::SmoothTransformation);
+    }
+
+    if (requestedSize.height() <= 0) {
+        if (img.width() <= requestedSize.width())
+            return img;
+        return img.scaledToWidth(requestedSize.width(), Qt::SmoothTransformation);
+    }
 
     if (img.width() <= requestedSize.width() && img.height() <= requestedSize.height())
         return img;
@@ -229,7 +241,7 @@ MxcImageProvider::download(const QString &id,
                        radius,
                        encryptionInfo.has_value());
 
-    if (allowThumbnail && requestedSize.isValid() &&
+    if (allowThumbnail && requestedSize.width() > 0 && requestedSize.height() > 0 &&
         !encryptionInfo
         // Protect against synapse not following the spec:
         // https://github.com/matrix-org/synapse/issues/5302
@@ -251,19 +263,15 @@ MxcImageProvider::download(const QString &id,
             if (!image.isNull()) {
                 possiblyUpdateAccessTime(fileInfo);
 
-                if (requestedSize.width() <= 0) {
-                    image = image.scaledToHeight(requestedSize.height(), Qt::SmoothTransformation);
-                } else {
-                    image = image.scaled(requestedSize,
-                                         cropLocally ? Qt::KeepAspectRatioByExpanding
-                                                     : Qt::KeepAspectRatio,
-                                         Qt::SmoothTransformation);
-                    if (cropLocally) {
-                        image = image.copy((image.width() - requestedSize.width()) / 2,
-                                           (image.height() - requestedSize.height()) / 2,
-                                           requestedSize.width(),
-                                           requestedSize.height());
-                    }
+                image = image.scaled(requestedSize,
+                                     cropLocally ? Qt::KeepAspectRatioByExpanding
+                                                 : Qt::KeepAspectRatio,
+                                     Qt::SmoothTransformation);
+                if (cropLocally) {
+                    image = image.copy((image.width() - requestedSize.width()) / 2,
+                                       (image.height() - requestedSize.height()) / 2,
+                                       requestedSize.width(),
+                                       requestedSize.height());
                 }
 
                 if (radius != 0) {
@@ -279,9 +287,8 @@ MxcImageProvider::download(const QString &id,
 
         mtx::http::ThumbOpts opts;
         opts.mxc_url = "mxc://" + id.toStdString();
-        opts.width = static_cast<uint16_t>(requestedSize.width() > 0 ? requestedSize.width() : -1);
-        opts.height =
-          static_cast<uint16_t>(requestedSize.height() > 0 ? requestedSize.height() : -1);
+        opts.width  = static_cast<uint16_t>(requestedSize.width());
+        opts.height = static_cast<uint16_t>(requestedSize.height());
         opts.method = crop ? "crop" : "scale";
         http::client()->get_thumbnail(
           opts,
@@ -306,20 +313,15 @@ MxcImageProvider::download(const QString &id,
               if (!image.isNull()) {
                   possiblyUpdateAccessTime(fileInfo);
 
-                  if (requestedSize.width() <= 0) {
-                      image =
-                        image.scaledToHeight(requestedSize.height(), Qt::SmoothTransformation);
-                  } else {
-                      image = image.scaled(requestedSize,
-                                           cropLocally ? Qt::KeepAspectRatioByExpanding
-                                                       : Qt::KeepAspectRatio,
-                                           Qt::SmoothTransformation);
-                      if (cropLocally) {
-                          image = image.copy((image.width() - requestedSize.width()) / 2,
-                                             (image.height() - requestedSize.height()) / 2,
-                                             requestedSize.width(),
-                                             requestedSize.height());
-                      }
+                  image = image.scaled(requestedSize,
+                                       cropLocally ? Qt::KeepAspectRatioByExpanding
+                                                   : Qt::KeepAspectRatio,
+                                       Qt::SmoothTransformation);
+                  if (cropLocally) {
+                      image = image.copy((image.width() - requestedSize.width()) / 2,
+                                         (image.height() - requestedSize.height()) / 2,
+                                         requestedSize.width(),
+                                         requestedSize.height());
                   }
 
                   if (radius != 0) {
