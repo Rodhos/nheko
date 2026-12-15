@@ -37,9 +37,10 @@ public:
 
     QString markdown() const
     {
+        auto alt = !body.isEmpty() ? body : shortcode;
         return QStringLiteral(
                  "<img data-mx-emoticon height=\"32\" src=\"%1\" alt=\"%2\" title=\"%2\">")
-          .arg(url.toHtmlEscaped(), !body.isEmpty() ? body : shortcode);
+          .arg(url.toHtmlEscaped(), alt.toHtmlEscaped());
     }
 
     QString url;

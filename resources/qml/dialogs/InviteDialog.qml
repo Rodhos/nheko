@@ -77,6 +77,7 @@ ApplicationWindow {
                         anchors.centerIn: parent
                         id: inviteeUserid
                         text: model.displayName != "" ? model.displayName : model.userid
+                        textFormat: Text.PlainText
                         color: inviteeButton.hovered ? palette.highlightedText: palette.text
                         maximumLineCount: 1
                     }

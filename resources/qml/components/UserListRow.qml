@@ -36,6 +36,7 @@ ItemDelegate {
         Label {
             Layout.fillWidth: true
             text: displayName
+            textFormat: Text.PlainText
             color: TimelineManager.userColor(userid, palette.window)
             font.pointSize: fontMetrics.font.pointSize
         }
@@ -44,6 +45,7 @@ ItemDelegate {
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignTop
             text: userid
+            textFormat: Text.PlainText
             color: palette.buttonText
             font.pointSize: fontMetrics.font.pointSize * 0.9
         }
