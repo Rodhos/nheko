@@ -52,7 +52,7 @@ Popup {
             Layout.alignment: Qt.AlignCenter
             Layout.preferredHeight: callInv.height / 5
             Layout.preferredWidth: callInv.height / 5
-            url: CallManager.callPartyAvatarUrl.replace("mxc://", "image://MxcImage/")
+            url: Nheko.mxcImageUrl(CallManager.callPartyAvatarUrl)
             userid: CallManager.callParty
             displayName: CallManager.callPartyDisplayName
         }

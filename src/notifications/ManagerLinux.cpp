@@ -24,6 +24,7 @@
 #include "Cache.h"
 #include "EventAccessors.h"
 #include "Logging.h"
+#include "MediaUrlUtils.h"
 #include "MxcImageProvider.h"
 #include "UserSettingsPage.h"
 #include "Utils.h"
@@ -142,12 +143,13 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
     }
 
     if (hasMarkup_) {
+        const auto imageUrl = QString::fromStdString(mtx::accessors::url(notification.event));
         if (hasImages_ && allowShowingImages(notification) &&
+            media_url::isValidMxcUri(imageUrl) &&
             (mtx::accessors::msg_type(notification.event) == mtx::events::MessageType::Image ||
              mtx::accessors::event_type(notification.event) == mtx::events::EventType::Sticker)) {
             MxcImageProvider::download(
-              QString::fromStdString(mtx::accessors::url(notification.event))
-                .remove(QStringLiteral("mxc://")),
+              imageUrl.mid(6),
               QSize(200, 80),
               [postNotif, notification, template_](QString, QSize, QImage, QString imgPath) {
                   if (imgPath.isEmpty())

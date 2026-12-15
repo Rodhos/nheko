@@ -7,6 +7,7 @@
 
 #include "AvatarProvider.h"
 #include "Cache.h"
+#include "MediaUrlUtils.h"
 #include "MxcImageProvider.h"
 #include "Utils.h"
 
@@ -16,6 +17,7 @@ namespace AvatarProvider {
 void
 resolve(QString avatarUrl, int size, QObject *receiver, AvatarCallback callback)
 {
+    avatarUrl           = media_url::sanitizeMxcUri(avatarUrl);
     const auto cacheKey = QStringLiteral("%1_size_%2").arg(avatarUrl).arg(size);
 
     QPixmap pixmap;

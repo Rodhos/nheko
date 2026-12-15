@@ -39,3 +39,16 @@ target_include_directories(tst_mediafileutils PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(tst_mediafileutils PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME tst_mediafileutils COMMAND tst_mediafileutils)
+
+add_executable(tst_mediaurlutils
+    tst_mediaurlutils.cpp
+    ${CMAKE_SOURCE_DIR}/src/MediaUrlUtils.cpp
+)
+
+set_target_properties(tst_mediaurlutils PROPERTIES AUTOMOC ON)
+
+target_include_directories(tst_mediaurlutils PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
+target_link_libraries(tst_mediaurlutils PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_mediaurlutils COMMAND tst_mediaurlutils)

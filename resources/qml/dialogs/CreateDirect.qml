@@ -51,7 +51,7 @@ ApplicationWindow {
                 Layout.preferredHeight: Nheko.avatarSize
                 Layout.alignment: Qt.AlignLeft
                 userid: profile? profile.userid : ""
-                url: profile? profile.avatarUrl.replace("mxc://", "image://MxcImage/") : null
+                url: profile ? Nheko.mxcImageUrl(profile.avatarUrl) : ""
                 displayName: profile? profile.displayName : ""
                 enabled: false
             }

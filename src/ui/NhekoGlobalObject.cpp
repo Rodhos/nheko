@@ -19,6 +19,7 @@
 #include "Cache_p.h"
 #include "ChatPage.h"
 #include "Logging.h"
+#include "MediaUrlUtils.h"
 #include "UserSettingsPage.h"
 #include "Utils.h"
 
@@ -112,6 +113,18 @@ Nheko::openLink(QString link) const
                               url.toDisplayString().toStdString());
     }
 }
+QString
+Nheko::mxcImageUrl(const QString &url) const
+{
+    return media_url::toImageUrl(url);
+}
+
+QString
+Nheko::mxcImageUrl(const QString &url, const QString &query) const
+{
+    return media_url::toImageUrl(url, query);
+}
+
 QString
 Nheko::punyLink(QString link) const
 {

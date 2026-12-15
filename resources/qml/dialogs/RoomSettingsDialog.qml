@@ -52,7 +52,7 @@ ApplicationWindow {
                 id: displayAvatar
 
                 Layout.topMargin: Nheko.paddingMedium
-                url: roomSettings.roomAvatarUrl.replace("mxc://", "image://MxcImage/")
+                url: Nheko.mxcImageUrl(roomSettings.roomAvatarUrl)
                 roomid: roomSettings.roomId
                 displayName: roomSettings.roomName
                 Layout.preferredHeight: 130

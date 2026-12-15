@@ -151,8 +151,8 @@ Page {
                     textColor: model.avatarUrl?.startsWith(":/") == true ? communityItem.unimportantText : communityItem.importantText
                     url: {
                         if (model.avatarUrl?.startsWith("mxc://") == true)
-                            return model.avatarUrl.replace("mxc://", "image://MxcImage/");
-                        else if ((model.avatarUrl?.length ?? 0) > 0)
+                            return Nheko.mxcImageUrl(model.avatarUrl);
+                        else if (model.avatarUrl?.startsWith(":/") == true)
                             return model.avatarUrl;
                         else
                             return "";

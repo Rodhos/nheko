@@ -69,7 +69,7 @@ Popup {
                 Layout.rightMargin: cameraCombo.visible ? 16 : 64
                 Layout.preferredWidth: Nheko.avatarSize
                 Layout.preferredHeight: Nheko.avatarSize
-                url: room.roomAvatarUrl.replace("mxc://", "image://MxcImage/")
+                url: Nheko.mxcImageUrl(room.roomAvatarUrl)
                 displayName: room.roomName
                 roomid: room.roomId
                 onClicked: TimelineManager.openImageOverlay(room, room.avatarUrl(userid), room.data.eventId)

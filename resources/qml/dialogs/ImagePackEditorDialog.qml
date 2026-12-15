@@ -133,7 +133,7 @@ ApplicationWindow {
 
                     Avatar {
                         Layout.columnSpan: 2
-                        url: imagePack.avatarUrl.replace("mxc://", "image://MxcImage/")
+                        url: Nheko.mxcImageUrl(imagePack.avatarUrl)
                         displayName: imagePack.packname
                         roomid: imagePack.statekey
                         Layout.preferredHeight: 130
@@ -234,7 +234,7 @@ ApplicationWindow {
 
                     Avatar {
                         Layout.columnSpan: 2
-                        url: imagePack.data(imagePack.index(currentImageIndex, 0), SingleImagePackModel.Url).replace("mxc://", "image://MxcImage/") + "?scale"
+                        url: Nheko.mxcImageUrl(imagePack.data(imagePack.index(currentImageIndex, 0), SingleImagePackModel.Url), "?scale")
                         displayName: imagePack.data(imagePack.index(currentImageIndex, 0), SingleImagePackModel.ShortCode)
                         roomid: displayName
                         Layout.preferredHeight: 130

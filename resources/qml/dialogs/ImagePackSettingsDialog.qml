@@ -147,7 +147,7 @@ ApplicationWindow {
                     spacing: Nheko.paddingLarge
 
                     Avatar {
-                        url: packinfo.avatarUrl.replace("mxc://", "image://MxcImage/")
+                        url: Nheko.mxcImageUrl(packinfo.avatarUrl)
                         displayName: packinfo.packName
                         roomid: packinfo.statekey
                         Layout.preferredHeight: 100
@@ -243,7 +243,7 @@ ApplicationWindow {
                             contentItem: Image {
                                 height: stickerDim
                                 width: stickerDim
-                                source: model.url.replace("mxc://", "image://MxcImage/") + "?scale"
+                                source: Nheko.mxcImageUrl(model.url, "?scale")
                                 fillMode: Image.PreserveAspectFit
                             }
 

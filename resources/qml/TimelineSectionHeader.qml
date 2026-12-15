@@ -68,7 +68,7 @@ Column {
             ToolTip.visible: messageUserAvatar.hovered
             displayName: userName
             height: Nheko.avatarSize * (Settings.smallAvatars ? 0.5 : 1)
-            url: !room ? "" : room.avatarUrl(userId).replace("mxc://", "image://MxcImage/")
+            url: !room ? "" : Nheko.mxcImageUrl(room.avatarUrl(userId))
             userid: userId
             width: Nheko.avatarSize * (Settings.smallAvatars ? 0.5 : 1)
 
@@ -76,7 +76,7 @@ Column {
         }
         Connections {
             function onRoomAvatarUrlChanged() {
-                messageUserAvatar.url = room.avatarUrl(userId).replace("mxc://", "image://MxcImage/");
+                messageUserAvatar.url = Nheko.mxcImageUrl(room.avatarUrl(userId));
             }
             target: room
         }

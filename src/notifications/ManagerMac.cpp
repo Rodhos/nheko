@@ -11,6 +11,7 @@
 
 #include "Cache.h"
 #include "EventAccessors.h"
+#include "MediaUrlUtils.h"
 #include "MxcImageProvider.h"
 #include "Utils.h"
 
@@ -94,11 +95,12 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
     } else {
         const QString messageInfo =
           (isReply ? tr("%1 replied to a message") : tr("%1 sent a message")).arg(sender);
-        if (allowShowingImages(notification) &&
+        const auto imageUrl = QString::fromStdString(mtx::accessors::url(notification.event));
+        if (allowShowingImages(notification) && media_url::isValidMxcUri(imageUrl) &&
             (mtx::accessors::msg_type(notification.event) == mtx::events::MessageType::Image ||
              mtx::accessors::event_type(notification.event) == mtx::events::EventType::Sticker))
             MxcImageProvider::download(
-              QString::fromStdString(mtx::accessors::url(notification.event)).remove("mxc://"),
+              imageUrl.mid(6),
               QSize(200, 80),
               [self = QPointer<NotificationsManager>(this),
                notification,

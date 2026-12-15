@@ -10,6 +10,7 @@
 #include "ChatPage.h"
 #include "Logging.h"
 #include "MainWindow.h"
+#include "MediaUrlUtils.h"
 #include "MxcImageProvider.h"
 #include "UserSettingsPage.h"
 #include "timeline/RoomlistModel.h"
@@ -67,6 +68,12 @@ QImage
 NhekoDBusBackend::image(const QString &uri, const QDBusMessage &message) const
 {
     message.setDelayedReply(true);
+    if (!media_url::isValidMxcUri(uri)) {
+        auto reply = message.createReply();
+        reply << QVariant::fromValue(QImage{});
+        QDBusConnection::sessionBus().send(reply);
+        return {};
+    }
     nhlog::ui()->debug("Rooms requested over D-Bus.");
     MainWindow::instance()->imageProvider()->download(
       QString(uri).remove("mxc://"),

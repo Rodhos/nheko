@@ -58,7 +58,7 @@ ApplicationWindow {
             Avatar {
                 id: displayAvatar
 
-                url: profile.avatarUrl.replace("mxc://", "image://MxcImage/")
+                url: Nheko.mxcImageUrl(profile.avatarUrl)
                 Layout.preferredHeight: 130
                 Layout.preferredWidth: 130
                 displayName: profile.displayName
@@ -507,7 +507,7 @@ ApplicationWindow {
                     property int avatarSize: Math.ceil(fontMetrics.lineSpacing * 1.6)
                     Layout.preferredHeight: avatarSize
                     Layout.preferredWidth: avatarSize
-                    url: avatarUrl.replace("mxc://", "image://MxcImage/")
+                    url: Nheko.mxcImageUrl(avatarUrl)
                     roomid: roomId
                     displayName: roomName
                 }

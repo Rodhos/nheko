@@ -157,7 +157,7 @@ AbstractButton {
         anchors.fill: parent
         sourceSize.width: message.decodeWidth
         sourceSize.height: message.decodeHeight
-        source: (message.layoutReady && url != "" && showImage && !mxcimage.loaded) ? (url.replace("mxc://", "image://MxcImage/") + "?scale" + retrySuffix) : ""
+        source: (message.layoutReady && url != "" && showImage && !mxcimage.loaded) ? Nheko.mxcImageUrl(url, "?scale" + retrySuffix) : ""
         asynchronous: true
         fillMode: Image.PreserveAspectFit
         horizontalAlignment: Image.AlignLeft

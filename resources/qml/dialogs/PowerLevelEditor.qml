@@ -318,7 +318,7 @@ ApplicationWindow {
                                 userid: model.mxid
                                 url: {
                                     if (model.isUser)
-                                    return model.avatarUrl.replace("mxc://", "image://MxcImage/")
+                                    return Nheko.mxcImageUrl(model.avatarUrl)
                                     else if (editingModel.adminLevel >= model.powerlevel)
                                     return "image://colorimage/:/icons/icons/ui/ribbon_star.svg?" + palette.buttonText;
                                     else if (editingModel.moderatorLevel >= model.powerlevel)
