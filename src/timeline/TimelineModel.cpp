@@ -765,7 +765,7 @@ TimelineModel::data(const mtx::events::collections::TimelineEvents &event, int r
                   else if constexpr (t == mtx::events::EventType::RoomCreate)
                       return tr("%1 created and configured room: %2")
                         .arg(displayName(QString::fromStdString(e.sender)))
-                        .arg(room_id_);
+                        .arg(room_id_.toHtmlEscaped());
                   else if constexpr (t == mtx::events::EventType::RoomPowerLevels)
                       return formatPowerLevelEvent(e);
                   else if constexpr (t == mtx::events::EventType::PolicyRuleRoom)
@@ -2445,7 +2445,7 @@ TimelineModel::formatJoinRuleEvent(
         QStringList rooms;
         for (const auto &r : event.content.allow) {
             if (r.type == mtx::events::state::JoinAllowanceType::RoomMembership)
-                rooms.push_back(QString::fromStdString(r.room_id));
+                rooms.push_back(QString::fromStdString(r.room_id).toHtmlEscaped());
         }
         return tr("%1 allowed members of the following rooms to automatically join this "
                   "room: %2")
@@ -2736,26 +2736,25 @@ TimelineModel::formatPowerLevelEvent(
           prevEvent->content.events.find(event_type) == prevEvent->content.events.end();
 
         if (prev_not_present || prevEvent->content.events.at(event_type) != powerlevel) {
+            auto escapedEventType = QString::fromStdString(event_type).toHtmlEscaped();
             if (powerlevel >= administrator_power_level) {
                 resultingMessage.append(tr("%1 allowed only administrators to send \"%2\".")
-                                          .arg(sender_name, QString::fromStdString(event_type)));
+                                          .arg(sender_name, escapedEventType));
             } else if (powerlevel >= moderator_power_level) {
                 resultingMessage.append(tr("%1 allowed only moderators to send \"%2\".")
-                                          .arg(sender_name, QString::fromStdString(event_type)));
+                                          .arg(sender_name, escapedEventType));
             } else if (powerlevel == default_powerlevel) {
-                resultingMessage.append(tr("%1 allowed everyone to send \"%2\".")
-                                          .arg(sender_name, QString::fromStdString(event_type)));
+                resultingMessage.append(
+                  tr("%1 allowed everyone to send \"%2\".").arg(sender_name, escapedEventType));
             } else if (prev_not_present) {
                 resultingMessage.append(
                   tr("%1 has changed the powerlevel of event type \"%2\" from the default to %3.")
-                    .arg(sender_name,
-                         QString::fromStdString(event_type),
-                         QString::number(powerlevel)));
+                    .arg(sender_name, escapedEventType, QString::number(powerlevel)));
             } else {
                 resultingMessage.append(
                   tr("%1 has changed the powerlevel of event type \"%2\" from %3 to %4.")
                     .arg(sender_name,
-                         QString::fromStdString(event_type),
+                         escapedEventType,
                          QString::number(prevEvent->content.events.at(event_type)),
                          QString::number(powerlevel)));
             }
@@ -2791,13 +2790,20 @@ TimelineModel::formatImagePackEvent(
                                const std::map<std::string, mtx::events::msc2545::PackImage> &oldI) {
         QStringList added;
         for (const auto &[shortcode, img] : newI) {
-            if (!oldI.count(shortcode))
-                added.push_back(QStringLiteral("<img data-mx-emoticon height=%1 src=\"%2\"> (~%3)")
-                                  .arg(ascent)
-                                  .arg(QString::fromStdString(img.url)
-                                         .replace("mxc://", "image://mxcImage/")
-                                         .toHtmlEscaped(),
-                                       QString::fromStdString(shortcode)));
+            if (!oldI.count(shortcode)) {
+                const auto escapedShortcode = QString::fromStdString(shortcode).toHtmlEscaped();
+                auto url                    = QString::fromStdString(img.url);
+                if (url.startsWith(QLatin1String("mxc://")))
+                    added.push_back(
+                      QStringLiteral("<img data-mx-emoticon height=%1 src=\"%2\"> (~%3)")
+                        .arg(ascent)
+                        .arg(
+                          url.replace(QLatin1String("mxc://"), QStringLiteral("image://mxcImage/"))
+                            .toHtmlEscaped(),
+                          escapedShortcode));
+                else
+                    added.push_back(QStringLiteral("(~%1)").arg(escapedShortcode));
+            }
         }
         return added;
     };
@@ -2808,9 +2814,9 @@ TimelineModel::formatImagePackEvent(
     auto sender       = utils::replaceEmoji(displayName(QString::fromStdString(event.sender)));
     const auto packId = [&event]() -> QString {
         if (event.content.pack && !event.content.pack->display_name.empty()) {
-            return event.content.pack->display_name.c_str();
+            return QString::fromStdString(event.content.pack->display_name).toHtmlEscaped();
         } else if (!event.state_key.empty()) {
-            return event.state_key.c_str();
+            return QString::fromStdString(event.state_key).toHtmlEscaped();
         }
         return tr("(empty)");
     }();
@@ -3087,7 +3093,8 @@ TimelineModel::formatMemberEvent(
                 rendered =
                   tr("%1 joined via authorisation from %2's server.")
                     .arg(name,
-                         QString::fromStdString(event.content.join_authorised_via_users_server));
+                         QString::fromStdString(event.content.join_authorised_via_users_server)
+                           .toHtmlEscaped());
         }
         break;
     case Membership::Leave:
@@ -3124,7 +3131,8 @@ TimelineModel::formatMemberEvent(
     }
 
     if (event.content.reason != "") {
-        rendered += " " + tr("Reason: %1").arg(QString::fromStdString(event.content.reason));
+        rendered +=
+          " " + tr("Reason: %1").arg(QString::fromStdString(event.content.reason).toHtmlEscaped());
     }
 
     return rendered;

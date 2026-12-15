@@ -33,11 +33,14 @@ NotificationsManager::allowShowingImages(const mtx::responses::Notification &not
 }
 
 QString
-NotificationsManager::getMessageTemplate(const mtx::responses::Notification &notification)
+NotificationsManager::getMessageTemplate(const mtx::responses::Notification &notification,
+                                         bool escapeHtml)
 {
-    const auto sender =
+    auto sender =
       cache::displayName(QString::fromStdString(notification.room_id),
                          QString::fromStdString(mtx::accessors::sender(notification.event)));
+    if (escapeHtml)
+        sender = sender.toHtmlEscaped();
 
     // TODO: decrypt this message if the decryption setting is on in the UserSettings
     if (auto msg = std::get_if<mtx::events::EncryptedEvent<mtx::events::msg::Encrypted>>(

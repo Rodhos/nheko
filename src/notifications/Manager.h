@@ -109,7 +109,8 @@ private slots:
     void notificationReplied(uint id, QString reply);
 
 private:
-    QString getMessageTemplate(const mtx::responses::Notification &notification);
+    QString
+    getMessageTemplate(const mtx::responses::Notification &notification, bool escapeHtml = false);
     bool allowShowingImages(const mtx::responses::Notification &notification);
 
     // notification ID to (room ID, event ID)
