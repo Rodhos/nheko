@@ -16,6 +16,12 @@ private slots:
     void safeSuffixFor();
     void safeCacheSuffix_data();
     void safeCacheSuffix();
+    void sanitizeFilename_data();
+    void sanitizeFilename();
+    void safeSaveFilename_data();
+    void safeSaveFilename();
+    void safeImageFilename_data();
+    void safeImageFilename();
     void requiresExternalOpenConfirmation_data();
     void requiresExternalOpenConfirmation();
 };
@@ -115,6 +121,101 @@ MediaFilenameTest::safeCacheSuffix()
     QFETCH(QString, expected);
 
     QCOMPARE(media_filename::safeCacheSuffix(mimeType), expected);
+}
+
+void
+MediaFilenameTest::sanitizeFilename_data()
+{
+    QTest::addColumn<QString>("filename");
+    QTest::addColumn<QString>("expected");
+
+    QTest::newRow("plain") << QStringLiteral("report.pdf") << QStringLiteral("report.pdf");
+    QTest::newRow("unix-traversal")
+      << QStringLiteral("../../.config/autostart/evil.desktop")
+      << QStringLiteral("evil.desktop");
+    QTest::newRow("windows-traversal")
+      << QStringLiteral("..\\..\\evil.desktop") << QStringLiteral("evil.desktop");
+    QTest::newRow("mixed-traversal")
+      << QStringLiteral("..\\../evil.desktop") << QStringLiteral("evil.desktop");
+    QTest::newRow("absolute-unix") << QStringLiteral("/etc/passwd")
+                                   << QStringLiteral("passwd");
+    QTest::newRow("absolute-windows")
+      << QStringLiteral("C:\\Windows\\System32\\evil.exe") << QStringLiteral("evil.exe");
+    QTest::newRow("control-characters")
+      << QStringLiteral("evil\n\r\t.desktop") << QStringLiteral("evil.desktop");
+    QTest::newRow("nul") << QStringLiteral("evil\0.desktop") << QStringLiteral("evil.desktop");
+    QTest::newRow("hidden") << QStringLiteral(".bashrc") << QStringLiteral("bashrc");
+    QTest::newRow("trailing-dots")
+      << QStringLiteral("evil.desktop...") << QStringLiteral("evil.desktop");
+    QTest::newRow("reserved-windows") << QStringLiteral("CON.txt") << QStringLiteral("_CON.txt");
+    QTest::newRow("ads") << QStringLiteral("file:stream") << QStringLiteral("file_stream");
+    QTest::newRow("dots") << QStringLiteral("..") << QString();
+    QTest::newRow("empty") << QString() << QString();
+    QTest::newRow("separators") << QStringLiteral("///\\\\") << QString();
+}
+
+void
+MediaFilenameTest::sanitizeFilename()
+{
+    QFETCH(QString, filename);
+    QFETCH(QString, expected);
+
+    QCOMPARE(media_filename::sanitizeFilename(filename), expected);
+}
+
+void
+MediaFilenameTest::safeSaveFilename_data()
+{
+    QTest::addColumn<QString>("filename");
+    QTest::addColumn<QString>("suffix");
+    QTest::addColumn<QString>("expected");
+
+    QTest::newRow("same-suffix")
+      << QStringLiteral("report.pdf") << QStringLiteral("pdf") << QStringLiteral("report.pdf");
+    QTest::newRow("forced-suffix")
+      << QStringLiteral("invoice.pdf") << QStringLiteral("png") << QStringLiteral("invoice.png");
+    QTest::newRow("dangerous-suffix")
+      << QStringLiteral("evil.desktop") << QStringLiteral("bin") << QStringLiteral("evil.bin");
+    QTest::newRow("traversal")
+      << QStringLiteral("../../.config/autostart/evil.desktop") << QStringLiteral("txt")
+      << QStringLiteral("evil.txt");
+    QTest::newRow("empty") << QString() << QStringLiteral("pdf") << QStringLiteral("file.pdf");
+    QTest::newRow("invalid-suffix")
+      << QStringLiteral("photo.jpg") << QStringLiteral("../png")
+      << QStringLiteral("photo.bin");
+}
+
+void
+MediaFilenameTest::safeSaveFilename()
+{
+    QFETCH(QString, filename);
+    QFETCH(QString, suffix);
+    QFETCH(QString, expected);
+
+    QCOMPARE(media_filename::safeSaveFilename(filename, suffix), expected);
+}
+
+void
+MediaFilenameTest::safeImageFilename_data()
+{
+    QTest::addColumn<QString>("filename");
+    QTest::addColumn<QString>("expected");
+
+    QTest::newRow("image") << QStringLiteral("photo.png") << QStringLiteral("photo.png");
+    QTest::newRow("traversal")
+      << QStringLiteral("../../evil.png") << QStringLiteral("evil.png");
+    QTest::newRow("dangerous")
+      << QStringLiteral("evil.desktop") << QStringLiteral("evil");
+    QTest::newRow("empty") << QString() << QStringLiteral("image");
+}
+
+void
+MediaFilenameTest::safeImageFilename()
+{
+    QFETCH(QString, filename);
+    QFETCH(QString, expected);
+
+    QCOMPARE(media_filename::safeImageFilename(filename), expected);
 }
 
 void
