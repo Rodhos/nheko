@@ -215,7 +215,7 @@ handle_olm_message(const OlmMessage &msg, const UserKeyCache &otherUserDeviceKey
     nhlog::crypto()->info("sender    : {}", msg.sender);
     nhlog::crypto()->info("sender_key: {}", msg.sender_key);
 
-    if (msg.sender_key == olm::client()->identity_keys().ed25519) {
+    if (msg.sender_key == olm::client()->identity_keys().curve25519) {
         nhlog::crypto()->warn("Ignoring olm message from ourselves!");
         return;
     }
@@ -266,6 +266,12 @@ handle_olm_message(const OlmMessage &msg, const UserKeyCache &otherUserDeviceKey
             std::string receiver = payload["recipient"].get<std::string>();
             if (receiver.empty() || receiver != http::client()->user_id().to_string()) {
                 nhlog::crypto()->warn("Decrypted event doesn't include our user_id: {}",
+                                      payload.dump());
+                return;
+            }
+            std::string sender = payload.value("sender", std::string{});
+            if (sender.empty() || sender != msg.sender) {
+                nhlog::crypto()->warn("Decrypted event sender doesn't match outer sender: {}",
                                       payload.dump());
                 return;
             }
