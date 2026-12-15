@@ -147,8 +147,10 @@ EventStore::EventStore(std::string room_id, QObject *)
                                                txn_id,
                                                err->matrix_error.error,
                                                status_code);
-                            if (self)
-                                emit self->messageFailed(txn_id);
+                            utils::runOnGuiThread([self, txn_id] {
+                                if (self)
+                                    emit self->messageFailed(txn_id);
+                            });
                             return;
                         }
 

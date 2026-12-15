@@ -5,6 +5,7 @@
 #include "Manager.h"
 
 #include <QCoreApplication>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QTextDocumentFragment>
 
@@ -99,15 +100,33 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
             MxcImageProvider::download(
               QString::fromStdString(mtx::accessors::url(notification.event)).remove("mxc://"),
               QSize(200, 80),
-              [this, notification, room_name, room_id, event_id, messageInfo, playSound](
-                QString, QSize, QImage, QString imgPath) {
-                  objCxxPostNotification(room_name,
+              [self = QPointer<NotificationsManager>(this),
+               notification,
+               room_name,
+               room_id,
+               event_id,
+               messageInfo,
+               playSound](QString, QSize, QImage, QString imgPath) {
+                  auto body = formatNotification(notification);
+                  utils::runOnGuiThread([self,
+                                         room_name,
                                          room_id,
                                          event_id,
                                          messageInfo,
-                                         formatNotification(notification),
+                                         body,
                                          imgPath,
-                                         playSound);
+                                         playSound] {
+                      if (!self)
+                          return;
+
+                      self->objCxxPostNotification(room_name,
+                                                   room_id,
+                                                   event_id,
+                                                   messageInfo,
+                                                   body,
+                                                   imgPath,
+                                                   playSound);
+                  });
               });
         else
             objCxxPostNotification(room_name,
