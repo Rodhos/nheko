@@ -8,6 +8,7 @@
 #include <QClipboard>
 #include <QFileDialog>
 #include <QMimeData>
+#include <QPointer>
 #include <QQuickItem>
 #include <QQuickTextDocument>
 #include <QStandardPaths>
@@ -547,17 +548,21 @@ void
 TimelineViewManager::forwardMessageToRoom(mtx::events::collections::TimelineEvents const *e,
                                           QString roomId)
 {
-    auto room                                                = rooms_->getRoomById(roomId);
+    auto room = rooms_->getRoomById(roomId);
+    if (!room)
+        return;
+
     auto content                                             = mtx::accessors::url(*e);
     std::optional<mtx::crypto::EncryptedFile> encryptionInfo = mtx::accessors::file(*e);
 
     if (encryptionInfo && !cache::isRoomEncrypted(roomId.toStdString())) {
         http::client()->download(
           content,
-          [this, roomId, ev = *e, encryptionInfo](const std::string &res,
-                                                  const std::string &content_type,
-                                                  const std::string &originalFilename,
-                                                  mtx::http::RequestErr err) {
+          [self = QPointer<TimelineViewManager>(this), roomId, ev = *e, encryptionInfo](
+            const std::string &res,
+            const std::string &content_type,
+            const std::string &originalFilename,
+            mtx::http::RequestErr err) {
               if (err)
                   return;
 
@@ -568,7 +573,7 @@ TimelineViewManager::forwardMessageToRoom(mtx::events::collections::TimelineEven
                 data,
                 content_type,
                 originalFilename,
-                [this, roomId, ev](const mtx::responses::ContentURI &res,
+                [self, roomId, ev](const mtx::responses::ContentURI &res,
                                    mtx::http::RequestErr err) mutable {
                     if (err) {
                         nhlog::net()->warn("failed to upload media: {} {} ({})",
@@ -578,9 +583,12 @@ TimelineViewManager::forwardMessageToRoom(mtx::events::collections::TimelineEven
                         return;
                     }
 
-                    utils::runOnGuiThread([this, roomId, ev, url = res.content_uri] {
+                    utils::runOnGuiThread([self, roomId, ev, url = res.content_uri] {
+                        if (!self)
+                            return;
+
                         std::visit(
-                          [this, roomId, url](auto ev) {
+                          [self, roomId, url](auto ev) {
                               using namespace mtx::events;
                               if constexpr (EventType::RoomMessage ==
                                               message_content_to_type<decltype(ev.content)> ||
@@ -592,7 +600,7 @@ TimelineViewManager::forwardMessageToRoom(mtx::events::collections::TimelineEven
                                       ev.content.url = url;
                                   }
 
-                                  if (auto room = rooms_->getRoomById(roomId)) {
+                                  if (auto room = self->rooms_->getRoomById(roomId)) {
                                       removeReplyFallback(ev);
                                       ev.content.relations.relations.clear();
                                       room->sendMessageEvent(ev.content,
