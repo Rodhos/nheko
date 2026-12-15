@@ -5,6 +5,9 @@
 #include "notifications/Manager.h"
 #include "wintoastlib.h"
 
+#include <QBuffer>
+#include <QCryptographicHash>
+#include <QDir>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -14,6 +17,7 @@
 
 #include "Cache.h"
 #include "EventAccessors.h"
+#include "MediaFileUtils.h"
 #include "MediaUrlUtils.h"
 #include "MxcImageProvider.h"
 #include "Utils.h"
@@ -80,10 +84,26 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
         return template_.arg(utils::stripReplyFallbacks(notification.event, {}, {}).quoted_body);
     }();
 
-    auto iconPath = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + room_name +
-                    "-room-avatar.png";
-    if (!icon.save(iconPath))
-        iconPath.clear();
+    QString iconPath;
+    if (!icon.isNull()) {
+        const auto avatarDir =
+          QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
+            .filePath(QStringLiteral("notification-avatars"));
+        if (media_files::ensurePrivateDirectory(avatarDir)) {
+            const auto roomHash =
+              QString::fromLatin1(QCryptographicHash::hash(roomid.toUtf8(),
+                                                           QCryptographicHash::Sha256)
+                                    .toHex());
+            const auto candidate =
+              QDir(avatarDir).filePath(roomHash + QStringLiteral("-room-avatar.png"));
+
+            QByteArray png;
+            QBuffer buffer(&png);
+            if (buffer.open(QIODevice::WriteOnly) && icon.save(&buffer, "PNG") &&
+                media_files::writePrivateFile(candidate, png))
+                iconPath = candidate;
+        }
+    }
 
     const auto imageUrl = QString::fromStdString(mtx::accessors::url(notification.event));
     if (allowShowingImages(notification) && media_url::isValidMxcUri(imageUrl) &&
