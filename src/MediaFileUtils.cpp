@@ -40,6 +40,32 @@ privateTempDirectory()
 }
 
 bool
+ensurePrivateDirectory(const QString &path)
+{
+    if (!QDir().mkpath(path)) {
+        qWarning() << "Failed to create directory" << path;
+        return false;
+    }
+    if (!QFile::setPermissions(path,
+                               QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                 QFileDevice::ExeOwner)) {
+        qWarning() << "Failed to set permissions on directory" << path;
+        return false;
+    }
+    return true;
+}
+
+bool
+restrictFilePermissions(const QString &path)
+{
+    if (!QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
+        qWarning() << "Failed to set permissions on" << path;
+        return false;
+    }
+    return true;
+}
+
+bool
 writePrivateFile(const QString &path, const QByteArray &data)
 {
     QSaveFile file(path);

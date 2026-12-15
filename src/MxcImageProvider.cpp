@@ -21,6 +21,7 @@
 
 #include "Logging.h"
 #include "MatrixClient.h"
+#include "MediaFileUtils.h"
 #include "Utils.h"
 
 namespace {
@@ -256,7 +257,7 @@ MxcImageProvider::download(const QString &id,
         QFileInfo fileInfo(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
                              "/media_cache",
                            fileName);
-        QDir().mkpath(fileInfo.absolutePath());
+        media_files::ensurePrivateDirectory(fileInfo.absolutePath());
 
         if (fileInfo.exists()) {
             QImage image = utils::readImageFromFile(fileInfo.absoluteFilePath());
@@ -331,6 +332,7 @@ MxcImageProvider::download(const QString &id,
                   }
                   image.setText(QStringLiteral("mxc url"), "mxc://" + id);
                   if (image.save(fileInfo.absoluteFilePath(), "png")) {
+                      media_files::restrictFilePermissions(fileInfo.absoluteFilePath());
                       utils::markFileAsFromWeb(fileInfo.absoluteFilePath());
                       nhlog::ui()->debug("Wrote: {}", fileInfo.absoluteFilePath().toStdString());
                   } else
@@ -355,7 +357,7 @@ MxcImageProvider::download(const QString &id,
             QFileInfo fileInfo(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
                                  "/media_cache",
                                fileName);
-            QDir().mkpath(fileInfo.absolutePath());
+            media_files::ensurePrivateDirectory(fileInfo.absolutePath());
             QFile f(fileInfo.absoluteFilePath());
 
             if (fileInfo.exists() && f.open(QIODevice::ReadOnly)) {
@@ -436,6 +438,7 @@ MxcImageProvider::download(const QString &id,
                               if (f.write(res.data(), res.size()) ==
                                   static_cast<qint64>(res.size())) {
                                   f.close();
+                                  media_files::restrictFilePermissions(fileInfo.absoluteFilePath());
                                   utils::markFileAsFromWeb(fileInfo.absoluteFilePath());
                                   cachePath = fileInfo.absoluteFilePath();
                               } else {
@@ -470,6 +473,7 @@ MxcImageProvider::download(const QString &id,
                           return;
                       }
                       f.close();
+                      media_files::restrictFilePermissions(fileInfo.absoluteFilePath());
                       utils::markFileAsFromWeb(fileInfo.absoluteFilePath());
 
                       QImage image =

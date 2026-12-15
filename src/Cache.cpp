@@ -447,6 +447,28 @@ cacheDirectoryName(const QString &userid, const QString &profile)
            hash.result().toHex());
 }
 
+static void
+secureCacheDirectory(const QString &path)
+{
+    if (!QFile::setPermissions(path,
+                               QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                 QFileDevice::ExeOwner))
+        nhlog::db()->warn("Failed to restrict permissions on state directory {}",
+                          path.toStdString());
+}
+
+static void
+secureCacheFiles(const QString &path)
+{
+    for (const auto &fileName : {QStringLiteral("data.mdb"), QStringLiteral("lock.mdb")}) {
+        const auto filePath = QDir(path).filePath(fileName);
+        if (QFile::exists(filePath) &&
+            !QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+            nhlog::db()->warn("Failed to restrict permissions on database file {}",
+                              filePath.toStdString());
+    }
+}
+
 void
 Cache::setup()
 {
@@ -519,7 +541,8 @@ Cache::setup()
         auto e = lmdb::env::create();
         e.set_mapsize(dbSize);
         e.set_max_dbs(dbCount);
-        e.open(name.toStdString().c_str(), MDB_NOMETASYNC | MDB_NOSYNC);
+        e.open(name.toStdString().c_str(), MDB_NOMETASYNC | MDB_NOSYNC, 0600);
+        secureCacheFiles(name);
         return e;
     };
 
@@ -531,6 +554,7 @@ Cache::setup()
               ("Unable to create state directory:" + cacheDirectory_).toStdString().c_str());
         }
     }
+    secureCacheDirectory(cacheDirectory_);
 
     try {
         // NOTE(Nico): We may want to use (MDB_MAPASYNC | MDB_WRITEMAP) in the future, but
@@ -558,6 +582,7 @@ Cache::setup()
                   "Failed to create directory '{}' for database compaction, skipping compaction!",
                   compactDir.toStdString());
             } else {
+                secureCacheDirectory(compactDir);
                 // lmdb::env_copy(db->env_, compactDir.toStdString().c_str(), MDB_CP_COMPACT);
 
                 // create a temporary db
@@ -573,6 +598,7 @@ Cache::setup()
                 // swap the databases and delete old one
                 QDir().rename(cacheDirectory_, toDeleteDir);
                 QDir().rename(compactDir, cacheDirectory_);
+                secureCacheDirectory(cacheDirectory_);
                 QDir(toDeleteDir).removeRecursively();
 
                 // reopen env
@@ -802,6 +828,8 @@ Cache::storeSecretInStore(const std::string name_, const std::string secret)
     auto settings = UserSettings::instance()->qsettings();
     if (settings->value(QStringLiteral("run_without_secure_secrets_service"), false).toBool()) {
         settings->setValue("secrets/" + name, QString::fromStdString(secret));
+        settings->sync();
+        utils::secureSettingsPermissions(settings);
         // if we emit the signal directly it won't be received
         QTimer::singleShot(0, this, [this, name_] { emit secretChanged(name_); });
         nhlog::db()->info("Storing secret '{}' successful", name_);
@@ -845,6 +873,8 @@ Cache::deleteSecretFromStore(const std::string name, bool internal)
     auto settings = UserSettings::instance()->qsettings();
     if (settings->value(QStringLiteral("run_without_secure_secrets_service"), false).toBool()) {
         settings->remove("secrets/" + name_);
+        settings->sync();
+        utils::secureSettingsPermissions(settings);
         // if we emit the signal directly it won't be received
         QTimer::singleShot(0, this, [this, name] { emit secretChanged(name); });
         return;

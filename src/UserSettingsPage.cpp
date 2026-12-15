@@ -35,6 +35,8 @@ QSharedPointer<UserSettings> UserSettings::instance_;
 
 UserSettings::UserSettings()
 {
+    utils::secureSettingsPermissions(&settings);
+
     if (settings.contains("user/invert_enter_key")) {
         auto oldValue =
           (settings.value("user/invert_enter_key", false).toBool() ? SendMessageKey::ShiftEnter
@@ -1011,6 +1013,7 @@ UserSettings::save()
     settings.setValue("disable_certificate_validation", disableCertificateValidation_);
 
     settings.sync();
+    utils::secureSettingsPermissions(&settings);
 }
 
 QHash<int, QByteArray>

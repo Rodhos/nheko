@@ -14,7 +14,9 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QImageReader>
 #include <QMetaObject>
@@ -29,6 +31,7 @@
 #include <QTimer>
 #include <QWindow>
 #include <QXmlStreamReader>
+#include <QtGlobal>
 
 #include <fmt/ranges.h>
 #include <nlohmann/json.hpp>
@@ -2298,6 +2301,26 @@ utils::markFileAsFromWeb(const QString &path [[maybe_unused]])
     file.write("[ZoneTransfer]\nZoneId=3");
     file.close();
 #endif
+}
+
+void
+utils::secureSettingsPermissions(QSettings *settings)
+{
+    if (!settings)
+        return;
+
+    const QFileInfo fileInfo(settings->fileName());
+    const QFileInfo dirInfo(fileInfo.absolutePath());
+    if (dirInfo.exists() &&
+        !QFile::setPermissions(dirInfo.absoluteFilePath(),
+                               QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                 QFileDevice::ExeOwner))
+        qWarning() << "Failed to set permissions on settings directory"
+                   << dirInfo.absoluteFilePath();
+    if (fileInfo.exists() &&
+        !QFile::setPermissions(fileInfo.absoluteFilePath(),
+                               QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        qWarning() << "Failed to set permissions on settings file" << fileInfo.absoluteFilePath();
 }
 
 void
