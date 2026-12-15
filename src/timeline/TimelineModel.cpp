@@ -54,6 +54,27 @@ qHash(const std::string &key, uint seed = 0)
 }
 
 namespace {
+QString
+encryptionQuery(const std::optional<mtx::crypto::EncryptedFile> &info, const QString &mediaUrl)
+{
+    if (!info || !media_url::isValidMxcUri(mediaUrl) || info->v != "v2" ||
+        info->key.kty != "oct" || info->key.alg != "A256CTR" ||
+        QString::fromStdString(info->url) != mediaUrl)
+        return {};
+
+    const auto hash = info->hashes.find("sha256");
+    if (hash == info->hashes.end())
+        return {};
+
+    const auto encoded = media_url::encodeImageEncryption({
+      mediaUrl,
+      QString::fromStdString(info->key.k),
+      QString::fromStdString(info->iv),
+      QString::fromStdString(hash->second),
+    });
+    return encoded.isEmpty() ? QString{} : QStringLiteral("enc=") + encoded;
+}
+
 struct RoomEventType
 {
     template<class T>
@@ -504,7 +525,6 @@ TimelineModel::TimelineModel(TimelineViewManager *manager, QString room_id, QObj
     connect(&events, &EventStore::endInsertRows, this, [this]() { endInsertRows(); });
     connect(&events, &EventStore::beginResetModel, this, [this]() { beginResetModel(); });
     connect(&events, &EventStore::endResetModel, this, [this]() { endResetModel(); });
-    connect(&events, &EventStore::newEncryptedImage, this, &TimelineModel::newEncryptedImage);
     connect(&events, &EventStore::fetchedMore, this, [this]() {
         setPaginationInProgress(false);
         updateLastMessage();
@@ -573,6 +593,8 @@ TimelineModel::roleNames() const
       {Timestamp, "timestamp"},
       {Url, "url"},
       {ThumbnailUrl, "thumbnailUrl"},
+      {FileEncryption, "fileEncryption"},
+      {ThumbnailEncryption, "thumbnailEncryption"},
       {Duration, "duration"},
       {Blurhash, "blurhash"},
       {Filename, "filename"},
@@ -820,6 +842,14 @@ TimelineModel::data(const mtx::events::collections::TimelineEvents &event, int r
         return QVariant(media_url::sanitizeMxcUri(QString::fromStdString(url(event))));
     case ThumbnailUrl:
         return QVariant(media_url::sanitizeMxcUri(QString::fromStdString(thumbnail_url(event))));
+    case FileEncryption:
+        return QVariant(encryptionQuery(
+          mtx::accessors::file(event),
+          media_url::sanitizeMxcUri(QString::fromStdString(url(event)))));
+    case ThumbnailEncryption:
+        return QVariant(encryptionQuery(
+          mtx::accessors::thumbnail_file(event),
+          media_url::sanitizeMxcUri(QString::fromStdString(thumbnail_url(event)))));
     case Duration:
         return QVariant(static_cast<qulonglong>(duration(event)));
     case Blurhash:
@@ -979,6 +1009,8 @@ TimelineModel::data(const mtx::events::collections::TimelineEvents &event, int r
         m.insert(names[Timestamp], data(event, static_cast<int>(Timestamp)));
         m.insert(names[Url], data(event, static_cast<int>(Url)));
         m.insert(names[ThumbnailUrl], data(event, static_cast<int>(ThumbnailUrl)));
+        m.insert(names[FileEncryption], data(event, static_cast<int>(FileEncryption)));
+        m.insert(names[ThumbnailEncryption], data(event, static_cast<int>(ThumbnailEncryption)));
         m.insert(names[Duration], data(event, static_cast<int>(Duration)));
         m.insert(names[Blurhash], data(event, static_cast<int>(Blurhash)));
         m.insert(names[Filename], data(event, static_cast<int>(Filename)));
@@ -1854,14 +1886,6 @@ struct SendMessageVisitor
     void sendRoomEvent(mtx::events::RoomEvent<T> msg)
     {
         if (cache::isRoomEncrypted(model_->room_id_.toStdString())) {
-            auto encInfo = mtx::accessors::file(msg);
-            if (encInfo)
-                emit model_->newEncryptedImage(encInfo.value());
-
-            encInfo = mtx::accessors::thumbnail_file(msg);
-            if (encInfo)
-                emit model_->newEncryptedImage(encInfo.value());
-
             model_->sendEncryptedMessage(msg, Event);
         } else {
             msg.type = Event;

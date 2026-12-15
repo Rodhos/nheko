@@ -11,9 +11,9 @@
 
 #include <QByteArray>
 #include <QCache>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
-#include <QMutex>
 #include <QPainter>
 #include <QStandardPaths>
 #include <QThreadPool>
@@ -22,11 +22,51 @@
 #include "Logging.h"
 #include "MatrixClient.h"
 #include "MediaFileUtils.h"
+#include "MediaUrlUtils.h"
 #include "Utils.h"
 
 namespace {
-QHash<QString, mtx::crypto::EncryptedFile> infos;
-QMutex infosMutex;
+std::optional<mtx::crypto::EncryptedFile>
+toEncryptedFile(const media_url::ImageEncryption &info)
+{
+    mtx::crypto::EncryptedFile file;
+    file.url              = info.url.toStdString();
+    file.v                = "v2";
+    file.key.kty          = "oct";
+    file.key.alg          = "A256CTR";
+    file.key.k            = info.key.toStdString();
+    file.key.key_ops      = {"encrypt", "decrypt"};
+    file.key.ext          = true;
+    file.iv               = info.iv.toStdString();
+    file.hashes["sha256"] = info.hash.toStdString();
+    return file;
+}
+
+QString
+encryptionCacheSuffix(const std::optional<mtx::crypto::EncryptedFile> &encryptionInfo)
+{
+    if (!encryptionInfo)
+        return {};
+
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    auto add = [&hash](const std::string &value) {
+        hash.addData(QByteArray::fromRawData(value.data(), static_cast<int>(value.size())));
+        hash.addData(QByteArray(1, '\0'));
+    };
+
+    add(encryptionInfo->url);
+    add(encryptionInfo->v);
+    add(encryptionInfo->key.kty);
+    add(encryptionInfo->key.alg);
+    add(encryptionInfo->key.k);
+    add(encryptionInfo->iv);
+    for (const auto &[algorithm, digest] : encryptionInfo->hashes) {
+        add(algorithm);
+        add(digest);
+    }
+
+    return QStringLiteral("_enc_") + QString::fromLatin1(hash.result().toHex());
+}
 }
 
 MxcImageProvider::MxcImageProvider()
@@ -85,6 +125,7 @@ MxcImageProvider::requestImageResponse(const QString &id, const QSize &requested
     bool crop     = true;
     double radius = 0;
     auto size     = requestedSize;
+    std::optional<mtx::crypto::EncryptedFile> encryptionInfo;
 
     if (requestedSize.width() == 0 && requestedSize.height() == 0)
         size = QSize();
@@ -103,6 +144,14 @@ MxcImageProvider::requestImageResponse(const QString &id, const QSize &requested
             } else if (b.startsWith(u"height=")) {
                 size.setHeight(b.mid(7).toInt());
                 size.setWidth(0);
+            } else if (b.startsWith(u"enc=")) {
+                const auto decoded = media_url::decodeImageEncryption(
+                  b.mid(4).toString(), QStringLiteral("mxc://") + id_);
+                if (decoded)
+                    encryptionInfo = toEncryptedFile(*decoded);
+                else
+                    nhlog::ui()->warn("Ignoring invalid encryption info for image {}",
+                                      id_.toStdString());
             }
         }
     }
@@ -110,15 +159,9 @@ MxcImageProvider::requestImageResponse(const QString &id, const QSize &requested
     if (size.width() < 0 || size.height() < 0)
         nhlog::ui()->trace("No source size for image {}", id.toStdString());
 
-    return new MxcImageResponse(id_, crop, radius, size);
+    return new MxcImageResponse(id_, crop, radius, size, std::move(encryptionInfo));
 }
 
-void
-MxcImageProvider::addEncryptionInfo(const mtx::crypto::EncryptedFile &info)
-{
-    QMutexLocker locker(&infosMutex);
-    infos.insert(QString::fromStdString(info.url), info);
-}
 void
 MxcImageRunnable::run()
 {
@@ -134,7 +177,9 @@ MxcImageRunnable::run()
           this->deleteLater();
       },
       m_crop,
-      m_radius);
+      m_radius,
+      true,
+      std::move(m_encryptionInfo));
 }
 
 static QImage
@@ -212,7 +257,8 @@ MxcImageProvider::download(const QString &id,
                            std::function<void(QString, QSize, QImage, QString)> then,
                            bool crop,
                            double radius,
-                           bool allowThumbnail)
+                           bool allowThumbnail,
+                           std::optional<mtx::crypto::EncryptedFile> encryptionInfo)
 {
     if (id.isEmpty()) {
         nhlog::net()->warn("Attempted to download image with empty ID");
@@ -224,14 +270,6 @@ MxcImageProvider::download(const QString &id,
     if (crop && requestedSize.width() > 96) {
         crop        = false;
         cropLocally = true;
-    }
-
-    std::optional<mtx::crypto::EncryptedFile> encryptionInfo;
-    {
-        QMutexLocker locker(&infosMutex);
-        auto temp = infos.find(QStringLiteral("mxc://") + id);
-        if (temp != infos.end())
-            encryptionInfo = *temp;
     }
 
     nhlog::ui()->debug("Loading image {} at {}x{} (crop={}, radius={}, encrypted={})",
@@ -349,10 +387,11 @@ MxcImageProvider::download(const QString &id,
           });
     } else {
         try {
-            QString fileName = QStringLiteral("%1_radius%2")
+            QString fileName = QStringLiteral("%1_radius%2%3")
                                  .arg(QString::fromUtf8(id.toUtf8().toBase64(
                                    QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)))
-                                 .arg(radius);
+                                 .arg(radius)
+                                 .arg(encryptionCacheSuffix(encryptionInfo));
 
             QFileInfo fileInfo(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
                                  "/media_cache",

@@ -18,6 +18,8 @@ Window {
     required property int originalWidth
     required property double proportionalHeight
 
+    readonly property string encryptionQuery: (room && eventId && url) ? room.dataById(eventId, Room.FileEncryption, "") : ""
+
     // Ids of the older and newer images in the timeline (row 0 is the newest).
     readonly property string previousEventId: (room && eventId) ? room.previousImageEventId(eventId) : ""
     readonly property string nextEventId: (room && eventId) ? room.nextImageEventId(eventId) : ""
@@ -122,7 +124,7 @@ Window {
             anchors.fill: parent
             sourceSize.width: Screen.desktopAvailableWidth * Screen.devicePixelRatio
             sourceSize.height: Screen.desktopAvailableHeight * Screen.devicePixelRatio
-            source: !mxcimage.loaded ? Nheko.mxcImageUrl(url) : ""
+            source: !mxcimage.loaded ? Nheko.mxcImageUrl(url, encryptionQuery !== "" ? "?" + encryptionQuery : "") : ""
             asynchronous: true
             fillMode: Image.PreserveAspectFit
             smooth: true

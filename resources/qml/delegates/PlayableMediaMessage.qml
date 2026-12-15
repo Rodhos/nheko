@@ -16,6 +16,7 @@ Item {
     required property int originalWidth
     required property int duration
     required property string thumbnailUrl
+    required property string thumbnailEncryption
     required property string eventId
     required property string url
     required property string body
@@ -58,7 +59,7 @@ Item {
         Image {
             anchors.fill: parent
             visible: content.type == MtxEvent.VideoMessage
-            source: Nheko.mxcImageUrl(content.thumbnailUrl, "?scale") || ("image://colorimage/:/icons/icons/ui/video-file.svg?" + palette.windowText)
+            source: Nheko.mxcImageUrl(content.thumbnailUrl, "?scale" + (thumbnailEncryption !== "" ? "&" + thumbnailEncryption : "")) || ("image://colorimage/:/icons/icons/ui/video-file.svg?" + palette.windowText)
             asynchronous: true
             fillMode: Image.PreserveAspectFit
 

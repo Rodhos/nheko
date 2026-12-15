@@ -10,10 +10,9 @@
 #include <QImage>
 
 #include <functional>
+#include <optional>
 
-namespace mtx::crypto {
-struct EncryptedFile;
-}
+#include <mtx/common.hpp>
 
 class MxcImageRunnable final : public QObject
 {
@@ -24,11 +23,16 @@ signals:
     void error(QString error);
 
 public:
-    MxcImageRunnable(const QString &id, bool crop, double radius, const QSize &requestedSize)
+    MxcImageRunnable(const QString &id,
+                     bool crop,
+                     double radius,
+                     const QSize &requestedSize,
+                     std::optional<mtx::crypto::EncryptedFile> encryptionInfo = std::nullopt)
       : m_id(id)
       , m_requestedSize(requestedSize)
       , m_crop(crop)
       , m_radius(radius)
+      , m_encryptionInfo(std::move(encryptionInfo))
     {
     }
 
@@ -38,14 +42,20 @@ public:
     QSize m_requestedSize;
     bool m_crop;
     double m_radius;
+    std::optional<mtx::crypto::EncryptedFile> m_encryptionInfo;
 };
 class MxcImageResponse final : public QQuickImageResponse
 {
 public:
-    MxcImageResponse(const QString &id, bool crop, double radius, const QSize &requestedSize)
+    MxcImageResponse(const QString &id,
+                     bool crop,
+                     double radius,
+                     const QSize &requestedSize,
+                     std::optional<mtx::crypto::EncryptedFile> encryptionInfo = std::nullopt)
 
     {
-        auto runnable = new MxcImageRunnable(id, crop, radius, requestedSize);
+        auto runnable = new MxcImageRunnable(
+          id, crop, radius, requestedSize, std::move(encryptionInfo));
         connect(runnable, &MxcImageRunnable::done, this, &MxcImageResponse::handleDone);
         connect(runnable, &MxcImageRunnable::error, this, &MxcImageResponse::handleError);
         runnable->run();
@@ -83,11 +93,11 @@ public slots:
     QQuickImageResponse *
     requestImageResponse(const QString &id, const QSize &requestedSize) override;
 
-    static void addEncryptionInfo(const mtx::crypto::EncryptedFile &info);
     static void download(const QString &id,
                          const QSize &requestedSize,
                          std::function<void(QString, QSize, QImage, QString)> then,
                          bool crop           = true,
                          double radius       = 0,
-                         bool allowThumbnail = true);
+                         bool allowThumbnail = true,
+                         std::optional<mtx::crypto::EncryptedFile> encryptionInfo = std::nullopt);
 };

@@ -130,7 +130,11 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
                         self->systemPostNotification(
                           roomid, eventid, room_name, formatNotification, iconPath, imgPath);
                 });
-          });
+          },
+          true,
+          0,
+          true,
+          mtx::accessors::file(notification.event));
     } else {
         systemPostNotification(roomid, eventid, room_name, formatNotification, iconPath, "");
     }
