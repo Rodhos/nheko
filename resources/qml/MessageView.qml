@@ -30,6 +30,14 @@ Item {
     }
 
     Connections {
+        function onExternalOpenConfirmationRequested(eventId) {
+            var dialog = confirmExternalOpenDialog.createObject(timelineRoot, {
+                    "eventId": eventId,
+                    "room": room
+                });
+            dialog.open();
+            timelineRoot.destroyOnClose(dialog);
+        }
         function onScrollToIndex(index) {
             chat.positionViewAtIndex(index, ListView.Center);
             chat.updateLastScroll();
@@ -451,6 +459,11 @@ Item {
                     room.redactEvent(eventId, text);
                 }
             }
+        }
+        Component {
+            id: confirmExternalOpenDialog
+
+            ConfirmExternalOpenDialog {}
         }
         Component {
             id: reportDialog

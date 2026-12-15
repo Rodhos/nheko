@@ -345,6 +345,7 @@ public:
     Q_INVOKABLE QString previousImageEventId(const QString &eventId) const;
     Q_INVOKABLE QString nextImageEventId(const QString &eventId) const;
     Q_INVOKABLE void openMedia(const QString &eventId);
+    Q_INVOKABLE void openMediaConfirmed(const QString &eventId);
     Q_INVOKABLE void cacheMedia(const QString &eventId);
     Q_INVOKABLE bool saveMedia(const QString &eventId) const;
     Q_INVOKABLE bool copyMedia(const QString &eventId) const;
@@ -477,6 +478,7 @@ signals:
     void dataAtIdChanged(QString id);
     void currentIndexChanged(int index);
     void redactionFailed(QString id);
+    void externalOpenConfirmationRequested(QString eventId);
     void mediaCached(QString mxcUrl, QString cacheUrl);
     void newEncryptedImage(mtx::crypto::EncryptedFile encryptionInfo);
     void typingUsersChanged(QStringList users);

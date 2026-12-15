@@ -9,7 +9,6 @@
 #include <QFileInfo>
 #include <QMediaMetaData>
 #include <QMediaPlayer>
-#include <QMimeDatabase>
 #include <QStandardPaths>
 #include <QUrl>
 
@@ -17,6 +16,7 @@
 #include "EventAccessors.h"
 #include "Logging.h"
 #include "MatrixClient.h"
+#include "MediaFilenameUtils.h"
 #include "Utils.h"
 #include "timeline/RoomlistModel.h"
 #include "timeline/TimelineModel.h"
@@ -93,7 +93,7 @@ MxcMediaProxy::startDownload(bool onlyCached)
         return;
     }
 
-    QString suffix = QMimeDatabase().mimeTypeForName(mimeType).preferredSuffix();
+    const QString suffix = media_filename::safeCacheSuffix(mimeType);
 
     const auto url  = mxcUrl.toStdString();
     const auto name = QString(mxcUrl).remove(QStringLiteral("mxc://"));

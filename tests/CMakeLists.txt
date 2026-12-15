@@ -13,3 +13,29 @@ target_compile_definitions(tst_blurhashurl PRIVATE
 target_link_libraries(tst_blurhashurl PRIVATE Qt6::Quick Qt6::Qml Qt6::Test)
 
 add_test(NAME tst_blurhashurl COMMAND tst_blurhashurl)
+
+add_executable(tst_mediafilename
+    tst_mediafilename.cpp
+    ${CMAKE_SOURCE_DIR}/src/MediaFilenameUtils.cpp
+)
+
+set_target_properties(tst_mediafilename PROPERTIES AUTOMOC ON)
+
+target_include_directories(tst_mediafilename PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
+target_link_libraries(tst_mediafilename PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_mediafilename COMMAND tst_mediafilename)
+
+add_executable(tst_mediafileutils
+    tst_mediafileutils.cpp
+    ${CMAKE_SOURCE_DIR}/src/MediaFileUtils.cpp
+)
+
+set_target_properties(tst_mediafileutils PROPERTIES AUTOMOC ON)
+
+target_include_directories(tst_mediafileutils PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
+target_link_libraries(tst_mediafileutils PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_mediafileutils COMMAND tst_mediafileutils)

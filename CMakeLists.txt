@@ -529,6 +529,10 @@ set(SRC_FILES
     src/UserSettingsPage.h
     src/UsersModel.cpp
     src/UsersModel.h
+    src/MediaFileUtils.cpp
+    src/MediaFileUtils.h
+    src/MediaFilenameUtils.cpp
+    src/MediaFilenameUtils.h
     src/Utils.cpp
     src/Utils.h
 
@@ -788,6 +792,7 @@ set(QML_SOURCES
     resources/qml/device-verification/Success.qml
     resources/qml/device-verification/Waiting.qml
     resources/qml/dialogs/AliasEditor.qml
+    resources/qml/dialogs/ConfirmExternalOpenDialog.qml
     resources/qml/dialogs/ConfirmJoinRoomDialog.qml
     resources/qml/dialogs/CreateDirect.qml
     resources/qml/dialogs/CreateRoom.qml
