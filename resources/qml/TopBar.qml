@@ -59,7 +59,7 @@ Pane {
                 implicitHeight: fontMetrics.lineSpacing
                 implicitWidth: fontMetrics.lineSpacing
                 roomid: communityId
-                url: avatarUrl.replace("mxc://", "image://MxcImage/")
+                url: Nheko.mxcImageUrl(avatarUrl)
                 visible: roomid && room.parentSpace.isLoaded && ("space:" + room.parentSpace.roomid != Communities.currentTagId)
             }
             Label {
@@ -101,7 +101,7 @@ Pane {
                 implicitHeight: Nheko.avatarSize
                 implicitWidth: Nheko.avatarSize
                 roomid: roomId
-                url: avatarUrl.replace("mxc://", "image://MxcImage/")
+                url: Nheko.mxcImageUrl(avatarUrl)
                 userid: isDirect ? directChatOtherUserId : ""
             }
             Label {

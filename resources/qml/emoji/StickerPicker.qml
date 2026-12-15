@@ -194,7 +194,7 @@ Menu {
                                     Image {
                                         height: stickerDim
                                         width: stickerDim
-                                        source: del.modelData.url.replace("mxc://", "image://MxcImage/") + "?scale"
+                                        source: Nheko.mxcImageUrl(del.modelData.url, "?scale")
                                         fillMode: Image.PreserveAspectFit
                                     }
                                 }
@@ -230,7 +230,7 @@ Menu {
                 delegate: Avatar {
                     height: sidebarAvatarSize
                     width: sidebarAvatarSize
-                    url: modelData.url.replace("mxc://", "image://MxcImage/")
+                    url: Nheko.mxcImageUrl(modelData.url)
                     textColor: modelData.url.startsWith("mxc://") ? palette.text : palette.buttonText
                     displayName: modelData.name
                     roomid: modelData.name

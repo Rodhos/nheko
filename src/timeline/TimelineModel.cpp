@@ -37,6 +37,7 @@
 #include "MatrixClient.h"
 #include "MediaFileUtils.h"
 #include "MediaFilenameUtils.h"
+#include "MediaUrlUtils.h"
 #include "ReadReceiptsModel.h"
 #include "RoomlistModel.h"
 #include "TimelineViewManager.h"
@@ -816,9 +817,9 @@ TimelineModel::data(const mtx::events::collections::TimelineEvents &event, int r
         return QString();
     }
     case Url:
-        return QVariant(QString::fromStdString(url(event)));
+        return QVariant(media_url::sanitizeMxcUri(QString::fromStdString(url(event))));
     case ThumbnailUrl:
-        return QVariant(QString::fromStdString(thumbnail_url(event)));
+        return QVariant(media_url::sanitizeMxcUri(QString::fromStdString(thumbnail_url(event))));
     case Duration:
         return QVariant(static_cast<qulonglong>(duration(event)));
     case Blurhash:

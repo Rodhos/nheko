@@ -64,7 +64,7 @@ ApplicationWindow {
                     Layout.preferredWidth: roomDirDelegate.avatarSize
                     Layout.preferredHeight: roomDirDelegate.avatarSize
 
-                    url: model.avatarUrl.replace("mxc://", "image://MxcImage/")
+                    url: Nheko.mxcImageUrl(model.avatarUrl)
                     roomid: model.roomid
                     displayName: model.name
                 }

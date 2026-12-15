@@ -160,7 +160,7 @@ Control {
                             enabled: false
                             Layout.preferredHeight: popup.avatarHeight
                             Layout.preferredWidth: popup.avatarWidth
-                            url: model.avatarUrl.replace("mxc://", "image://MxcImage/")
+                            url: Nheko.mxcImageUrl(model.avatarUrl)
                             userid: model.userid
                         }
                         Label {
@@ -192,7 +192,7 @@ Control {
                             enabled: false
                             Layout.preferredHeight: popup.avatarHeight
                             //userid: model.shortcode
-                            url: (model.url ? model.url : "").replace("mxc://", "image://MxcImage/")
+                            url: Nheko.mxcImageUrl(model.url ? model.url : "")
                             visible: !model.unicode
                             Layout.preferredWidth: popup.avatarWidth
                         }
@@ -238,7 +238,7 @@ Control {
                             enabled: false
                             Layout.preferredHeight: popup.avatarHeight
                             roomid: model.roomid
-                            url: model.avatarUrl.replace("mxc://", "image://MxcImage/")
+                            url: Nheko.mxcImageUrl(model.avatarUrl)
                             Layout.preferredWidth: popup.avatarWidth
                         }
                         Label {
@@ -263,7 +263,7 @@ Control {
                             enabled: false
                             Layout.preferredHeight: popup.avatarHeight
                             roomid: model.roomid
-                            url: model.avatarUrl.replace("mxc://", "image://MxcImage/")
+                            url: Nheko.mxcImageUrl(model.avatarUrl)
                             Layout.preferredWidth: popup.avatarWidth
                         }
                         Label {

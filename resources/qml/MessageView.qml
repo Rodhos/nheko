@@ -229,7 +229,7 @@ Item {
                             // Workaround, can't get icon.source working for now...
                             anchors.fill: parent
                             fillMode: Image.PreserveAspectFit
-                            source: button.showImage ? (button.modelData.replace("mxc://", "image://MxcImage/") + "?scale") : ""
+                            source: Nheko.mxcImageUrl(button.modelData, "?scale")
                             sourceSize.height: button.height
                             sourceSize.width: button.width
                         }

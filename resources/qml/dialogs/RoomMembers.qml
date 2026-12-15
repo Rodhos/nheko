@@ -47,7 +47,7 @@ ApplicationWindow {
             roomid: members.roomId
             displayName: members.roomName
             Layout.alignment: Qt.AlignHCenter
-            url: members.avatarUrl.replace("mxc://", "image://MxcImage/")
+            url: Nheko.mxcImageUrl(members.avatarUrl)
             onClicked: TimelineManager.openRoomSettings(members.roomId)
         }
 
@@ -138,7 +138,7 @@ ApplicationWindow {
                             Layout.preferredWidth: Nheko.avatarSize
                             Layout.preferredHeight: Nheko.avatarSize
                             userid: model.mxid
-                            url: model.avatarUrl.replace("mxc://", "image://MxcImage/")
+                            url: Nheko.mxcImageUrl(model.avatarUrl)
                             displayName: model.displayName
                             enabled: false
                         }

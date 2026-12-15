@@ -30,7 +30,7 @@ ItemDelegate {
             Layout.preferredWidth: Nheko.avatarSize
             Layout.preferredHeight: Nheko.avatarSize
             Layout.alignment: Qt.AlignLeft
-            url: avatarUrl.replace("mxc://", "image://MxcImage/")
+            url: Nheko.mxcImageUrl(avatarUrl)
             enabled: false
         }
         Label {

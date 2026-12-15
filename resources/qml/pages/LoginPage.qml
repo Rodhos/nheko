@@ -186,7 +186,7 @@ Item {
                     enabled: login.homeserverValid && matrixIdLabel.text == login.mxid && login.homeserver == hsLabel.text
                     Layout.alignment: Qt.AlignHCenter
                     text: modelData.name
-                    iconImage: modelData.avatarUrl.replace("mxc://", "image://MxcImage/")
+                    iconImage: Nheko.mxcImageUrl(modelData.avatarUrl)
                     function ssoLogin() {
                         login.onLoginButtonClicked(Login.SSO, matrixIdLabel.text, modelData.id, deviceNameLabel.text)
                     }

@@ -198,7 +198,7 @@ Page {
                     Layout.preferredWidth: fontMetrics.lineSpacing * 2
                     displayName: userInfoGrid.profile ? userInfoGrid.profile.displayName : ""
                     enabled: false
-                    url: (userInfoGrid.profile ? userInfoGrid.profile.avatarUrl : "").replace("mxc://", "image://MxcImage/")
+                    url: Nheko.mxcImageUrl(userInfoGrid.profile ? userInfoGrid.profile.avatarUrl : "")
                     userid: userInfoGrid.profile ? userInfoGrid.profile.userid : ""
                 }
                 ColumnLayout {
@@ -562,7 +562,7 @@ Page {
                     displayName: roomName
                     enabled: false
                     roomid: roomId
-                    url: avatarUrl.replace("mxc://", "image://MxcImage/")
+                    url: Nheko.mxcImageUrl(avatarUrl)
                     userid: isDirect ? directChatOtherUserId : ""
                     Layout.preferredWidth: avatarSize
                     Layout.preferredHeight: avatarSize

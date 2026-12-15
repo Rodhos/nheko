@@ -70,7 +70,7 @@ AbstractButton {
         }
         source: if (avatar.url.startsWith('image://colorimage')) {
             return avatar.url + "&radius=" + (Settings.avatarCircles ? 100 : 25) + ((avatar.crop) ? "" : "&scale");
-        } else if (avatar.url.startsWith('image://')) {
+        } else if (avatar.url.startsWith('image://MxcImage/')) {
             return avatar.url + "?radius=" + (Settings.avatarCircles ? 100 : 25) + ((avatar.crop) ? "" : "&scale");
         } else if (avatar.url.startsWith(':/')) {
             return "image://colorimage/" + avatar.url + "?" + label.color;

@@ -33,7 +33,7 @@ Rectangle {
         Avatar {
             implicitWidth: Nheko.avatarSize
             implicitHeight: Nheko.avatarSize
-            url: CallManager.callPartyAvatarUrl.replace("mxc://", "image://MxcImage/")
+            url: Nheko.mxcImageUrl(CallManager.callPartyAvatarUrl)
             userid: CallManager.callParty
             displayName: CallManager.callPartyDisplayName
             onClicked: TimelineManager.openImageOverlay(room, room.avatarUrl(userid), room.data.eventId)

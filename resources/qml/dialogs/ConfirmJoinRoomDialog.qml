@@ -39,7 +39,7 @@ ApplicationWindow {
 
         Avatar {
             Layout.topMargin: Nheko.paddingMedium
-            url: summary.roomAvatarUrl.replace("mxc://", "image://MxcImage/")
+            url: Nheko.mxcImageUrl(summary.roomAvatarUrl)
             roomid: summary.roomid
             displayName: summary.roomName
             Layout.preferredHeight: 130

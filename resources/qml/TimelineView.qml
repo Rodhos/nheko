@@ -201,7 +201,7 @@ Item {
             enabled: false
             implicitHeight: 130
             roomid: parent.roomId
-            url: parent.avatarUrl.replace("mxc://", "image://MxcImage/")
+            url: Nheko.mxcImageUrl(parent.avatarUrl)
             implicitWidth: 130
         }
 
@@ -316,7 +316,7 @@ Item {
                 enabled: true
                 implicitHeight: 48
                 roomid: preview.roomId
-                url: (roomPreview?.inviterAvatarUrl ?? "").replace("mxc://", "image://MxcImage/")
+                url: Nheko.mxcImageUrl(roomPreview?.inviterAvatarUrl ?? "")
                 userid: roomPreview?.inviterUserId ?? ""
                 implicitWidth: 48
 

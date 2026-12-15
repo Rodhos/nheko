@@ -78,7 +78,7 @@ Rectangle {
             Layout.alignment: Qt.AlignVCenter
             implicitHeight: avatarSize
             implicitWidth: avatarSize
-            url: tile.avatarUrl.replace("mxc://", "image://MxcImage/")
+            url: Nheko.mxcImageUrl(tile.avatarUrl)
             displayName: title
             crop: tile.crop
         }

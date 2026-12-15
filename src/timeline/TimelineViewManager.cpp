@@ -27,6 +27,7 @@
 #include "Logging.h"
 #include "MainWindow.h"
 #include "MatrixClient.h"
+#include "MediaUrlUtils.h"
 #include "MemberList.h"
 #include "RoomsModel.h"
 #include "TimelineModel.h"
@@ -319,7 +320,7 @@ TimelineViewManager::openImageOverlay(TimelineModel *room,
                                       double originalWidth,
                                       double proportionalHeight)
 {
-    if (mxcUrl.isEmpty()) {
+    if (!media_url::isValidMxcUri(mxcUrl)) {
         return;
     }
 

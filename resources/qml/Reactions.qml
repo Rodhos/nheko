@@ -76,7 +76,7 @@ Flow {
                     fillMode: Image.PreserveAspectFit
                     height: textMetrics.height
                     mipmap: true
-                    source: modelData.key.startsWith("mxc://") ? (modelData.key.replace("mxc://", "image://MxcImage/") + "?scale") : ""
+                    source: Nheko.mxcImageUrl(modelData.key, "?scale")
                     visible: modelData.key.startsWith("mxc://")
                     width: textMetrics.height
                 }

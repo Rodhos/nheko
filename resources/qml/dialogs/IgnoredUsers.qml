@@ -47,7 +47,7 @@ Window {
                 enabled: false
                 displayName: profile.displayName
                 userid: profile.userid
-                url: profile.avatarUrl.replace("mxc://", "image://MxcImage/")
+                url: Nheko.mxcImageUrl(profile.avatarUrl)
             }
 
             Text {

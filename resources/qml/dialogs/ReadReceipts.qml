@@ -85,7 +85,7 @@ ApplicationWindow {
                             Layout.preferredWidth: Nheko.avatarSize
                             Layout.preferredHeight: Nheko.avatarSize
                             userid: model.mxid
-                            url: model.avatarUrl.replace("mxc://", "image://MxcImage/")
+                            url: Nheko.mxcImageUrl(model.avatarUrl)
                             displayName: model.displayName
                             enabled: false
                         }

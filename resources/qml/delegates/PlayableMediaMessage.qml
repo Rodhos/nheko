@@ -58,7 +58,7 @@ Item {
         Image {
             anchors.fill: parent
             visible: content.type == MtxEvent.VideoMessage
-            source: content.thumbnailUrl ? thumbnailUrl.replace("mxc://", "image://MxcImage/") + "?scale" : "image://colorimage/:/icons/icons/ui/video-file.svg?" + palette.windowText
+            source: Nheko.mxcImageUrl(content.thumbnailUrl, "?scale") || ("image://colorimage/:/icons/icons/ui/video-file.svg?" + palette.windowText)
             asynchronous: true
             fillMode: Image.PreserveAspectFit
 

@@ -533,6 +533,8 @@ set(SRC_FILES
     src/MediaFileUtils.h
     src/MediaFilenameUtils.cpp
     src/MediaFilenameUtils.h
+    src/MediaUrlUtils.cpp
+    src/MediaUrlUtils.h
     src/Utils.cpp
     src/Utils.h
 
