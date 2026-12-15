@@ -86,13 +86,28 @@ NotificationsManager::NotificationsManager(QObject *parent)
             Qt::QueuedConnection);
 }
 
+namespace {
+QString
+notificationBody(const mtx::responses::Notification &notification)
+{
+    return utils::escapeBlacklistedHtml(
+             utils::stripReplyFallbacks(notification.event, {}, {}).quoted_formatted_body)
+      .replace(QLatin1String("<em>"), QLatin1String("<i>"))
+      .replace(QLatin1String("</em>"), QLatin1String("</i>"))
+      .replace(QLatin1String("<strong>"), QLatin1String("<b>"))
+      .replace(QLatin1String("</strong>"), QLatin1String("</b>"));
+}
+}
+
 void
 NotificationsManager::postNotification(const mtx::responses::Notification &notification,
                                        const QImage &icon)
 {
-    const auto room_id   = QString::fromStdString(notification.room_id);
-    const auto event_id  = QString::fromStdString(mtx::accessors::event_id(notification.event));
-    const auto room_name = QString::fromStdString(cache::singleRoomInfo(notification.room_id).name);
+    const auto room_id  = QString::fromStdString(notification.room_id);
+    const auto event_id = QString::fromStdString(mtx::accessors::event_id(notification.event));
+    auto room_name      = QString::fromStdString(cache::singleRoomInfo(notification.room_id).name);
+    if (hasMarkup_)
+        room_name = room_name.toHtmlEscaped();
 
     const auto replaces_event_id =
       QString::fromStdString(mtx::accessors::relations(notification.event).replaces().value_or(""));
@@ -104,7 +119,7 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
             emit systemPostNotificationCb(room_id, replaces_event_id, room_name, text, icon);
     };
 
-    QString template_ = getMessageTemplate(notification);
+    QString template_ = getMessageTemplate(notification, hasMarkup_);
     // TODO: decrypt this message if the decryption setting is on in the UserSettings
     if (std::holds_alternative<mtx::events::EncryptedEvent<mtx::events::msg::Encrypted>>(
           notification.event) ||
@@ -123,28 +138,18 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
               QSize(200, 80),
               [postNotif, notification, template_](QString, QSize, QImage, QString imgPath) {
                   if (imgPath.isEmpty())
-                      postNotif(template_
-                                  .arg(utils::stripReplyFallbacks(notification.event, {}, {})
-                                         .quoted_formatted_body)
-                                  .replace(QLatin1String("<em>"), QLatin1String("<i>"))
-                                  .replace(QLatin1String("</em>"), QLatin1String("</i>"))
-                                  .replace(QLatin1String("<strong>"), QLatin1String("<b>"))
-                                  .replace(QLatin1String("</strong>"), QLatin1String("</b>")));
+                      postNotif(template_.arg(notificationBody(notification)));
                   else
-                      postNotif(template_.arg(
-                        QStringLiteral("<br><img src=\"file:///") % imgPath % "\" alt=\"" %
-                        mtx::accessors::formattedBodyWithFallback(notification.event) % "\">"));
+                      postNotif(template_.arg(QStringLiteral("<br><img src=\"file:///") %
+                                              imgPath.toHtmlEscaped() % "\" alt=\"" %
+                                              utils::stripReplyFallbacks(notification.event, {}, {})
+                                                .quoted_body.toHtmlEscaped() %
+                                              "\">"));
               });
             return;
         }
 
-        postNotif(
-          template_
-            .arg(utils::stripReplyFallbacks(notification.event, {}, {}).quoted_formatted_body)
-            .replace(QLatin1String("<em>"), QLatin1String("<i>"))
-            .replace(QLatin1String("</em>"), QLatin1String("</i>"))
-            .replace(QLatin1String("<strong>"), QLatin1String("<b>"))
-            .replace(QLatin1String("</strong>"), QLatin1String("</b>")));
+        postNotif(template_.arg(notificationBody(notification)));
         return;
     }
 

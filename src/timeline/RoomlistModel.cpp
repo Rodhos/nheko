@@ -731,7 +731,7 @@ RoomlistModel::getRoomPreviewById(QString roomid) const
                                                            http::client()->user_id().to_string());
 
             if (member) {
-                preview.reason_ = QString::fromStdString(member->reason);
+                preview.reason_ = QString::fromStdString(member->reason).toHtmlEscaped();
             }
         } else {
             i                 = previewedRooms.value(roomid);
@@ -740,8 +740,8 @@ RoomlistModel::getRoomPreviewById(QString roomid) const
 
         if (i) {
             preview.roomid_        = roomid;
-            preview.roomName_      = QString::fromStdString(i->name);
-            preview.roomTopic_     = QString::fromStdString(i->topic);
+            preview.roomName_      = QString::fromStdString(i->name).toHtmlEscaped();
+            preview.roomTopic_     = QString::fromStdString(i->topic).toHtmlEscaped();
             preview.roomAvatarUrl_ = QString::fromStdString(i->avatar_url);
         } else {
             preview.roomid_ = roomid;
@@ -788,7 +788,7 @@ RoomlistModel::setCurrentRoom(const QString &roomid)
                                                            http::client()->user_id().to_string());
 
             if (member) {
-                p.reason_ = QString::fromStdString(member->reason);
+                p.reason_ = QString::fromStdString(member->reason).toHtmlEscaped();
             }
         } else {
             i           = previewedRooms.value(roomid);
@@ -797,8 +797,8 @@ RoomlistModel::setCurrentRoom(const QString &roomid)
 
         if (i) {
             p.roomid_           = roomid;
-            p.roomName_         = QString::fromStdString(i->name);
-            p.roomTopic_        = QString::fromStdString(i->topic);
+            p.roomName_         = QString::fromStdString(i->name).toHtmlEscaped();
+            p.roomTopic_        = QString::fromStdString(i->topic).toHtmlEscaped();
             p.roomAvatarUrl_    = QString::fromStdString(i->avatar_url);
             p.isFetched_        = true;
             currentRoomPreview_ = std::move(p);
