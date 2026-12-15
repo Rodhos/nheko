@@ -2073,8 +2073,16 @@ void
 TimelineModel::openMediaConfirmed(const QString &eventId)
 {
     cacheMedia(eventId, [eventId](const QString &filename) {
+        const auto tempRoot = media_files::privateTempDirectory();
+        if (tempRoot.isEmpty()) {
+            nhlog::ui()->warn(
+              "Refusing to open media for event {}: private temp directory unavailable",
+              eventId.toStdString());
+            return;
+        }
+
         const QFileInfo info(filename);
-        const QString tempDir = QDir(media_files::privateTempDirectory()).canonicalPath();
+        const QString tempDir = QDir(tempRoot).canonicalPath();
         if (!info.exists() || !info.isFile() || info.isSymLink() || tempDir.isEmpty() ||
             !info.canonicalFilePath().startsWith(tempDir + QLatin1Char('/'))) {
             nhlog::ui()->warn("Refusing to open invalid media file for event {}: {}",
