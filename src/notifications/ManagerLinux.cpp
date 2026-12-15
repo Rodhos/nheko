@@ -11,6 +11,7 @@
 #include <QDBusPendingReply>
 #include <QDebug>
 #include <QImage>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QStringBuilder>
 #include <QTextDocumentFragment>
@@ -112,11 +113,23 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
     const auto replaces_event_id =
       QString::fromStdString(mtx::accessors::relations(notification.event).replaces().value_or(""));
 
-    auto postNotif = [this, room_id, event_id, room_name, icon, replaces_event_id](QString text) {
-        if (replaces_event_id.isEmpty())
-            emit systemPostNotificationCb(room_id, event_id, room_name, text, icon);
-        else
-            emit systemPostNotificationCb(room_id, replaces_event_id, room_name, text, icon);
+    auto postNotif = [self = QPointer<NotificationsManager>(this),
+                      room_id,
+                      event_id,
+                      room_name,
+                      icon,
+                      replaces_event_id](QString text) {
+        utils::runOnGuiThread(
+          [self, room_id, event_id, room_name, icon, text, replaces_event_id] {
+              if (!self)
+                  return;
+
+              if (replaces_event_id.isEmpty())
+                  emit self->systemPostNotificationCb(room_id, event_id, room_name, text, icon);
+              else
+                  emit self->systemPostNotificationCb(
+                    room_id, replaces_event_id, room_name, text, icon);
+          });
     };
 
     QString template_ = getMessageTemplate(notification, hasMarkup_);

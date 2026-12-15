@@ -5,6 +5,7 @@
 #include "notifications/Manager.h"
 #include "wintoastlib.h"
 
+#include <QPointer>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTextDocumentFragment>
@@ -90,14 +91,24 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
           QString::fromStdString(mtx::accessors::url(notification.event))
             .remove(QStringLiteral("mxc://")),
           QSize(200, 80),
-          [this, roomid, eventid, room_name, formatNotification, iconPath](
-            QString, QSize, QImage, QString imgPath) {
-              if (imgPath.isEmpty())
-                  systemPostNotification(
-                    roomid, eventid, room_name, formatNotification, iconPath, "");
-              else
-                  systemPostNotification(
-                    roomid, eventid, room_name, formatNotification, iconPath, imgPath);
+          [self = QPointer<NotificationsManager>(this),
+           roomid,
+           eventid,
+           room_name,
+           formatNotification,
+           iconPath](QString, QSize, QImage, QString imgPath) {
+              utils::runOnGuiThread(
+                [self, roomid, eventid, room_name, formatNotification, iconPath, imgPath] {
+                    if (!self)
+                        return;
+
+                    if (imgPath.isEmpty())
+                        self->systemPostNotification(
+                          roomid, eventid, room_name, formatNotification, iconPath, "");
+                    else
+                        self->systemPostNotification(
+                          roomid, eventid, room_name, formatNotification, iconPath, imgPath);
+                });
           });
     } else {
         systemPostNotification(roomid, eventid, room_name, formatNotification, iconPath, "");

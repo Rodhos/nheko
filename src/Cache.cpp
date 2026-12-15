@@ -16,6 +16,7 @@
 #include <QHash>
 #include <QMap>
 #include <QMessageBox>
+#include <QPointer>
 #include <QStandardPaths>
 
 #if __has_include(<lmdbxx/lmdb++.h>)
@@ -5373,7 +5374,8 @@ Cache::markUserKeysOutOfDate(lmdb::txn &txn,
         if (query.device_keys.size() >= 32) {
             http::client()->query_keys(
               query,
-              [this, sync_token](const mtx::responses::QueryKeys &keys, mtx::http::RequestErr err) {
+              [self = QPointer<Cache>(this), sync_token](const mtx::responses::QueryKeys &keys,
+                                                         mtx::http::RequestErr err) {
                   if (err) {
                       nhlog::net()->warn("failed to query device keys: {} {}",
                                          err->matrix_error.error,
@@ -5381,7 +5383,10 @@ Cache::markUserKeysOutOfDate(lmdb::txn &txn,
                       return;
                   }
 
-                  emit userKeysUpdate(sync_token, keys);
+                  utils::runOnGuiThread([self, sync_token, keys] {
+                      if (self)
+                          emit self->userKeysUpdate(sync_token, keys);
+                  });
               });
             query.device_keys.clear();
         }
@@ -5390,7 +5395,8 @@ Cache::markUserKeysOutOfDate(lmdb::txn &txn,
     if (!query.device_keys.empty())
         http::client()->query_keys(
           query,
-          [this, sync_token](const mtx::responses::QueryKeys &keys, mtx::http::RequestErr err) {
+          [self = QPointer<Cache>(this), sync_token](const mtx::responses::QueryKeys &keys,
+                                                     mtx::http::RequestErr err) {
               if (err) {
                   nhlog::net()->warn("failed to query device keys: {} {}",
                                      err->matrix_error.error,
@@ -5398,7 +5404,10 @@ Cache::markUserKeysOutOfDate(lmdb::txn &txn,
                   return;
               }
 
-              emit userKeysUpdate(sync_token, keys);
+              utils::runOnGuiThread([self, sync_token, keys] {
+                  if (self)
+                      emit self->userKeysUpdate(sync_token, keys);
+              });
           });
 }
 
@@ -5458,18 +5467,26 @@ Cache::query_keys(const std::string &user_id,
 
     http::client()->query_keys(
       req,
-      [cb, user_id, last_changed, this](const mtx::responses::QueryKeys &res,
-                                        mtx::http::RequestErr err) {
+      [cb, user_id, last_changed, self = QPointer<Cache>(this)](
+        const mtx::responses::QueryKeys &res, mtx::http::RequestErr err) {
           if (err) {
               nhlog::net()->warn("failed to query device keys: {},{}",
                                  mtx::errors::to_string(err->matrix_error.errcode),
                                  static_cast<int>(err->status_code));
-              cb({}, err);
+              utils::runOnGuiThread([self, cb, err] {
+                  if (self)
+                      cb({}, err);
+              });
               return;
           }
 
-          emit userKeysUpdate(last_changed, res);
-          emit userKeysUpdateFinalize(user_id);
+          utils::runOnGuiThread([self, last_changed, res, user_id] {
+              if (!self)
+                  return;
+
+              emit self->userKeysUpdate(last_changed, res);
+              emit self->userKeysUpdateFinalize(user_id);
+          });
       });
 }
 

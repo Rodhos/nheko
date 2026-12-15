@@ -7,6 +7,7 @@
 #include <tuple>
 
 #include <QDateTime>
+#include <QPointer>
 #include <QTimer>
 
 #include <fmt/ranges.h>
@@ -47,39 +48,53 @@ DeviceVerificationFlow::DeviceVerificationFlow(QObject *,
     auto user_id_  = userID.toStdString();
     this->toClient = mtx::identifiers::parse<mtx::identifiers::User>(user_id_);
     cache::client()->query_keys(
-      user_id_, [user_id_, this](const UserKeyCache &res, mtx::http::RequestErr err) {
-          if (err) {
-              nhlog::net()->warn("failed to query device keys: {},{}",
-                                 mtx::errors::to_string(err->matrix_error.errcode),
-                                 static_cast<int>(err->status_code));
-              return;
-          }
+      user_id_,
+      [self = QPointer<DeviceVerificationFlow>(this), user_id_](
+        const UserKeyCache &res, mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, user_id_, res, err] {
+              if (!self)
+                  return;
 
-          if (!this->deviceId.isEmpty() &&
-              (res.device_keys.find(deviceId.toStdString()) == res.device_keys.end())) {
-              nhlog::net()->warn("no devices retrieved {}", user_id_);
-              return;
-          }
+              if (err) {
+                  nhlog::net()->warn("failed to query device keys: {},{}",
+                                     mtx::errors::to_string(err->matrix_error.errcode),
+                                     static_cast<int>(err->status_code));
+                  return;
+              }
 
-          this->their_keys = res;
+              if (!self->deviceId.isEmpty() &&
+                  (res.device_keys.find(self->deviceId.toStdString()) ==
+                   res.device_keys.end())) {
+                  nhlog::net()->warn("no devices retrieved {}", user_id_);
+                  return;
+              }
+
+              self->their_keys = res;
+          });
       });
 
     cache::client()->query_keys(
       http::client()->user_id().to_string(),
-      [this](const UserKeyCache &res, mtx::http::RequestErr err) {
-          if (err) {
-              nhlog::net()->warn("failed to query device keys: {},{}",
-                                 mtx::errors::to_string(err->matrix_error.errcode),
-                                 static_cast<int>(err->status_code));
-              return;
-          }
+      [self = QPointer<DeviceVerificationFlow>(this)](const UserKeyCache &res,
+                                                      mtx::http::RequestErr err) {
+          utils::runOnGuiThread([self, res, err] {
+              if (!self)
+                  return;
 
-          if (res.master_keys.keys.empty())
-              return;
+              if (err) {
+                  nhlog::net()->warn("failed to query device keys: {},{}",
+                                     mtx::errors::to_string(err->matrix_error.errcode),
+                                     static_cast<int>(err->status_code));
+                  return;
+              }
 
-          if (auto status = cache::verificationStatus(http::client()->user_id().to_string());
-              status && status->user_verified == crypto::Trust::Verified)
-              this->our_trusted_master_key = res.master_keys.keys.begin()->second;
+              if (res.master_keys.keys.empty())
+                  return;
+
+              if (auto status = cache::verificationStatus(http::client()->user_id().to_string());
+                  status && status->user_verified == crypto::Trust::Verified)
+                  self->our_trusted_master_key = res.master_keys.keys.begin()->second;
+          });
       });
 
     if (model) {
