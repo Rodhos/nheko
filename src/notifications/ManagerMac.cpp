@@ -129,7 +129,11 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
                                                    imgPath,
                                                    playSound);
                   });
-              });
+              },
+              true,
+              0,
+              true,
+              mtx::accessors::file(notification.event));
         else
             objCxxPostNotification(room_name,
                                    room_id,

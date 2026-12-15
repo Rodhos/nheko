@@ -18,7 +18,6 @@
 #include "EventAccessors.h"
 #include "Logging.h"
 #include "MatrixClient.h"
-#include "MxcImageProvider.h"
 #include "Reaction.h"
 #include "UserSettingsPage.h"
 #include "Utils.h"
@@ -27,17 +26,6 @@ QCache<EventStore::IdIndex, olm::DecryptionResult> EventStore::decryptedEvents_{
 QCache<EventStore::IdIndex, mtx::events::collections::TimelineEvents> EventStore::events_by_id_{
   1000};
 QCache<EventStore::Index, mtx::events::collections::TimelineEvents> EventStore::events_{1000};
-
-namespace {
-void
-registerEncryptionInfo(const mtx::events::collections::TimelineEvents &event)
-{
-    if (auto info = mtx::accessors::file(event))
-        MxcImageProvider::addEncryptionInfo(*info);
-    if (auto info = mtx::accessors::thumbnail_file(event))
-        MxcImageProvider::addEncryptionInfo(*info);
-}
-}
 
 EventStore::EventStore(std::string room_id, QObject *)
   : room_id_(std::move(room_id))
@@ -697,14 +685,11 @@ EventStore::get(int idx, bool decrypt)
         if (auto encrypted =
               std::get_if<mtx::events::EncryptedEvent<mtx::events::msg::Encrypted>>(event_ptr)) {
             auto decrypted = decryptEvent({room_id_, encrypted->event_id}, *encrypted);
-            if (decrypted->event) {
-                registerEncryptionInfo(*decrypted->event);
+            if (decrypted->event)
                 return &*decrypted->event;
-            }
         }
     }
 
-    registerEncryptionInfo(*event_ptr);
     return event_ptr;
 }
 
@@ -785,13 +770,6 @@ EventStore::decryptEvent(const IdIndex &idx,
         }
         return asCacheEntry(std::move(decryptionResult));
     }
-
-    auto encInfo = mtx::accessors::file(decryptionResult.event.value());
-    if (encInfo)
-        emit newEncryptedImage(encInfo.value());
-    encInfo = mtx::accessors::thumbnail_file(decryptionResult.event.value());
-    if (encInfo)
-        emit newEncryptedImage(encInfo.value());
 
     return asCacheEntry(std::move(decryptionResult));
 }
@@ -908,14 +886,11 @@ EventStore::get(const std::string &id,
         if (auto encrypted =
               std::get_if<mtx::events::EncryptedEvent<mtx::events::msg::Encrypted>>(event_ptr)) {
             auto decrypted = decryptEvent(index, *encrypted);
-            if (decrypted->event) {
-                registerEncryptionInfo(*decrypted->event);
+            if (decrypted->event)
                 return &*decrypted->event;
-            }
         }
     }
 
-    registerEncryptionInfo(*event_ptr);
     return event_ptr;
 }
 

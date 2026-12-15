@@ -15,6 +15,7 @@ AbstractButton {
     required property int originalHeight
     required property double proportionalHeight
     required property string url
+    required property string fileEncryption
     required property string blurhash
     required property string body
     required property string filename
@@ -157,7 +158,7 @@ AbstractButton {
         anchors.fill: parent
         sourceSize.width: message.decodeWidth
         sourceSize.height: message.decodeHeight
-        source: (message.layoutReady && url != "" && showImage && !mxcimage.loaded) ? Nheko.mxcImageUrl(url, "?scale" + retrySuffix) : ""
+        source: (message.layoutReady && url != "" && showImage && !mxcimage.loaded) ? Nheko.mxcImageUrl(url, "?scale" + (fileEncryption !== "" ? "&" + fileEncryption : "") + retrySuffix) : ""
         asynchronous: true
         fillMode: Image.PreserveAspectFit
         horizontalAlignment: Image.AlignLeft

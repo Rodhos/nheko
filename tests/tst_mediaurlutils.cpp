@@ -6,6 +6,17 @@
 
 #include "MediaUrlUtils.h"
 
+namespace {
+QString
+encodedBytes(QByteArray bytes, bool urlSafe)
+{
+    QByteArray::Base64Options options =
+      urlSafe ? QByteArray::Base64UrlEncoding : QByteArray::Base64Encoding;
+    options |= QByteArray::OmitTrailingEquals;
+    return QString::fromLatin1(bytes.toBase64(options));
+}
+}
+
 class MediaUrlUtilsTest : public QObject
 {
     Q_OBJECT
@@ -15,6 +26,9 @@ private slots:
     void validMxcUri();
     void toImageUrl_data();
     void toImageUrl();
+    void imageEncryptionRoundTrip();
+    void imageEncryptionInvalid();
+    void decodeImageEncryptionInvalid();
 };
 
 void
@@ -75,6 +89,79 @@ MediaUrlUtilsTest::toImageUrl()
     QFETCH(QString, expected);
 
     QCOMPARE(media_url::toImageUrl(url, query), expected);
+}
+
+void
+MediaUrlUtilsTest::imageEncryptionRoundTrip()
+{
+    const media_url::ImageEncryption info{
+      QStringLiteral("mxc://example.org/abc123"),
+      encodedBytes(QByteArray(32, '\x11'), true),
+      encodedBytes(QByteArray(16, '\x22'), false),
+      encodedBytes(QByteArray(32, '\x33'), false),
+    };
+
+    const auto encoded = media_url::encodeImageEncryption(info);
+    QVERIFY(!encoded.isEmpty());
+
+    const auto decoded =
+      media_url::decodeImageEncryption(encoded, QStringLiteral("mxc://example.org/abc123"));
+    QVERIFY(decoded.has_value());
+    QCOMPARE(decoded->url, info.url);
+    QCOMPARE(decoded->key, info.key);
+    QCOMPARE(decoded->iv, info.iv);
+    QCOMPARE(decoded->hash, info.hash);
+
+    QVERIFY(!media_url::decodeImageEncryption(
+               encoded, QStringLiteral("mxc://example.org/other"))
+               .has_value());
+}
+
+void
+MediaUrlUtilsTest::imageEncryptionInvalid()
+{
+    const QString url = QStringLiteral("mxc://example.org/abc123");
+    const QString key = encodedBytes(QByteArray(32, '\x11'), true);
+    const QString iv  = encodedBytes(QByteArray(16, '\x22'), false);
+    const QString hash = encodedBytes(QByteArray(32, '\x33'), false);
+
+    QVERIFY(media_url::encodeImageEncryption({QStringLiteral("https://example.org/abc"),
+                                              key,
+                                              iv,
+                                              hash})
+              .isEmpty());
+    QVERIFY(media_url::encodeImageEncryption({url, QStringLiteral("AAAA"), iv, hash}).isEmpty());
+    QVERIFY(media_url::encodeImageEncryption({url, key, QStringLiteral("AAAA"), hash}).isEmpty());
+    QVERIFY(media_url::encodeImageEncryption({url, key, iv, QStringLiteral("AAAA")}).isEmpty());
+    QVERIFY(media_url::encodeImageEncryption({url, key + QStringLiteral("!"), iv, hash}).isEmpty());
+    QVERIFY(media_url::encodeImageEncryption({url, key + QStringLiteral("="), iv, hash}).isEmpty());
+}
+
+void
+MediaUrlUtilsTest::decodeImageEncryptionInvalid()
+{
+    const QString url = QStringLiteral("mxc://example.org/abc123");
+
+    QVERIFY(!media_url::decodeImageEncryption(QString(), url).has_value());
+    QVERIFY(!media_url::decodeImageEncryption(QStringLiteral("!!!!"), url).has_value());
+    QVERIFY(!media_url::decodeImageEncryption(QString(5000, QLatin1Char('A')), url).has_value());
+
+    auto encodeJson = [](const QByteArray &json) {
+        return QString::fromLatin1(
+          json.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+    };
+
+    QVERIFY(!media_url::decodeImageEncryption(encodeJson("{}"), url).has_value());
+    QVERIFY(!media_url::decodeImageEncryption(
+               encodeJson("{\"url\":\"mxc://example.org/abc123\",\"key\":123,\"iv\":\"x\","
+                          "\"hash\":\"y\"}"),
+               url)
+               .has_value());
+    QVERIFY(!media_url::decodeImageEncryption(
+               encodeJson("{\"url\":\"mxc://example.org/abc123\",\"key\":\"AAAA\",\"iv\":"
+                          "\"AAAA\",\"hash\":\"AAAA\"}"),
+               url)
+               .has_value());
 }
 
 QTEST_MAIN(MediaUrlUtilsTest)

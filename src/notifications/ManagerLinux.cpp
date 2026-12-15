@@ -160,7 +160,11 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
                                               utils::stripReplyFallbacks(notification.event, {}, {})
                                                 .quoted_body.toHtmlEscaped() %
                                               "\">"));
-              });
+              },
+              true,
+              0,
+              true,
+              mtx::accessors::file(notification.event));
             return;
         }
 

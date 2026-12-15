@@ -246,6 +246,8 @@ public:
         Timestamp,
         Url,
         ThumbnailUrl,
+        FileEncryption,
+        ThumbnailEncryption,
         Duration,
         Blurhash,
         Filename,
@@ -480,7 +482,6 @@ signals:
     void redactionFailed(QString id);
     void externalOpenConfirmationRequested(QString eventId);
     void mediaCached(QString mxcUrl, QString cacheUrl);
-    void newEncryptedImage(mtx::crypto::EncryptedFile encryptionInfo);
     void typingUsersChanged(QStringList users);
     void replyChanged(QString reply);
     void editChanged(QString reply);

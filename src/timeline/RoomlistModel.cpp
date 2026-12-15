@@ -14,7 +14,6 @@
 #include "Logging.h"
 #include "MainWindow.h"
 #include "MatrixClient.h"
-#include "MxcImageProvider.h"
 #include "TimelineModel.h"
 #include "TimelineViewManager.h"
 #include "UserSettingsPage.h"
@@ -291,10 +290,6 @@ RoomlistModel::addRoom(const QString &room_id, bool suppressInsertNotification)
                 &MainWindow::activeChanged,
                 newRoom.data(),
                 &TimelineModel::lastReadIdOnWindowFocus);
-        connect(newRoom.data(),
-                &TimelineModel::newEncryptedImage,
-                MainWindow::instance()->imageProvider(),
-                &MxcImageProvider::addEncryptionInfo);
         connect(newRoom.data(),
                 &TimelineModel::forwardToRoom,
                 manager,
