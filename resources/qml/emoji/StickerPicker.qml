@@ -129,6 +129,7 @@ Menu {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         text: parent.section
+                        textFormat: Text.PlainText
                         font.bold: true
 			            color: palette.text
                     }
@@ -156,6 +157,7 @@ Menu {
                             hoverEnabled: true
                             ToolTip.text: ":" + modelData.shortcode + ": - " + (modelData.unicode ? modelData.unicodeName : modelData.body)
                             ToolTip.visible: hovered
+                            Component.onCompleted: ToolTip.toolTip.contentItem.textFormat = Text.PlainText
                             // TODO: maybe add favorites at some point?
                             onClicked: {
                                 console.debug("Picked " + modelData);
@@ -239,6 +241,7 @@ Menu {
                     ToolTip.visible: hovered
                     ToolTip.delay: Nheko.tooltipDelay
                     ToolTip.text: modelData.name
+                    Component.onCompleted: ToolTip.toolTip.contentItem.textFormat = Text.PlainText
                     onClicked: gridView.positionViewAtIndex(modelData.firstRowWith, ListView.Beginning)
                 }
             }

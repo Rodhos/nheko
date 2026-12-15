@@ -166,10 +166,12 @@ Control {
                         Label {
                             color: model.index == popup.currentIndex ? palette.highlightedText : palette.text
                             text: model.displayName
+                            textFormat: Text.PlainText
                         }
                         Label {
                             color: model.index == popup.currentIndex ? palette.highlightedText : palette.buttonText
                             text: "(" + model.userid + ")"
+                            textFormat: Text.PlainText
                         }
                     }
                 }
@@ -201,10 +203,12 @@ Control {
                             Layout.rightMargin: Nheko.paddingSmall
                             color: model.index == popup.currentIndex ? palette.highlightedText : palette.text
                             text: model.shortcode
+                            textFormat: Text.PlainText
                         }
                         Label {
                             color: model.index == popup.currentIndex ? palette.highlightedText : palette.buttonText
                             text: "(" + model.packname + ")"
+                            textFormat: Text.PlainText
                         }
                     }
                 }

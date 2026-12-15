@@ -90,7 +90,7 @@ ApplicationWindow {
                             Column {
                                 Layout.fillWidth: true
 
-                                Text { visible: model.isType; text: model.displayName; color: palette.text}
+                                Text { visible: model.isType; text: model.displayName; textFormat: Text.PlainText; color: palette.text}
                                 Text {
                                     visible: !model.isType;
                                     text: {
@@ -332,8 +332,8 @@ ApplicationWindow {
                             Column {
                                 Layout.fillWidth: true
 
-                                Text { visible: model.isUser; text: model.displayName; color: palette.text}
-                                Text { visible: model.isUser; text: model.mxid; color: palette.text}
+                                Text { visible: model.isUser; text: model.displayName; textFormat: Text.PlainText; color: palette.text}
+                                Text { visible: model.isUser; text: model.mxid; textFormat: Text.PlainText; color: palette.text}
                                 Text {
                                     visible: !model.isUser;
                                     text: {

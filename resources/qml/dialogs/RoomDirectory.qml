@@ -97,6 +97,7 @@ ApplicationWindow {
                         maximumLineCount: 2
                         Layout.fillWidth: true
                         text: model.topic
+                        textFormat: Text.PlainText
                         verticalAlignment: Text.AlignVCenter
                         wrapMode: Text.WordWrap
                     }

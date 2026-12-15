@@ -77,13 +77,15 @@ CombinedImagePackModel::data(const QModelIndex &index, int role) const
         } else {
             int row = index.row() - static_cast<int>(emoji::Provider::emoji.size());
             switch (role) {
-            case CompletionModel::CompletionRole:
+            case CompletionModel::CompletionRole: {
+                auto alt = !images[row].image.body.empty()
+                             ? QString::fromStdString(images[row].image.body)
+                             : images[row].shortcode;
                 return QStringLiteral(
                          "<img data-mx-emoticon height=\"32\" src=\"%1\" alt=\"%2\" title=\"%2\">")
                   .arg(QString::fromStdString(images[row].image.url).toHtmlEscaped(),
-                       !images[row].image.body.empty()
-                         ? QString::fromStdString(images[row].image.body)
-                         : images[row].shortcode);
+                       alt.toHtmlEscaped());
+            }
             case Roles::Url:
                 return QString::fromStdString(images[row].image.url);
             case CompletionModel::SearchRole:
