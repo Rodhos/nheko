@@ -125,86 +125,97 @@ handle_to_device_messages(const std::vector<mtx::events::collections::DeviceEven
     nlohmann::json j_msg;
 
     for (const auto &msg : msgs) {
-        j_msg = std::visit([](auto &e) { return nlohmann::json(e); }, std::move(msg));
-        if (j_msg.count("type") == 0) {
-            nhlog::crypto()->warn("received message with no type field: {}", j_msg.dump(2));
-            continue;
-        }
-
-        std::string msg_type = j_msg.at("type").get<std::string>();
-
-        if (msg_type == to_string(mtx::events::EventType::RoomEncrypted)) {
-            try {
-                olm::OlmMessage olm_msg = j_msg.get<olm::OlmMessage>();
-                cache::client()->query_keys(
-                  olm_msg.sender, [olm_msg](const UserKeyCache &userKeys, mtx::http::RequestErr e) {
-                      if (e) {
-                          nhlog::crypto()->error(
-                            "Failed to query user keys, dropping olm message: {}", e);
-                          return;
-                      }
-                      handle_olm_message(std::move(olm_msg), userKeys);
-                  });
-            } catch (const nlohmann::json::exception &e) {
-                nhlog::crypto()->warn(
-                  "parsing error for olm message: {} {}", e.what(), j_msg.dump(2));
-            } catch (const std::invalid_argument &e) {
-                nhlog::crypto()->warn(
-                  "validation error for olm message: {} {}", e.what(), j_msg.dump(2));
+        try {
+            j_msg = std::visit([](auto &e) { return nlohmann::json(e); }, std::move(msg));
+            if (j_msg.count("type") == 0) {
+                nhlog::crypto()->warn("received message with no type field: {}", j_msg.dump(2));
+                continue;
             }
 
-        } else if (msg_type == to_string(mtx::events::EventType::RoomKeyRequest)) {
-            nhlog::crypto()->warn("handling key request event: {}", j_msg.dump(2));
-            try {
-                mtx::events::DeviceEvent<mtx::events::msg::KeyRequest> req =
-                  j_msg.get<mtx::events::DeviceEvent<mtx::events::msg::KeyRequest>>();
-                if (req.content.action == mtx::events::msg::RequestAction::Request)
-                    handle_key_request_message(req);
-                else
-                    nhlog::crypto()->warn("ignore key request (unhandled action): {}",
-                                          req.content.request_id);
-            } catch (const nlohmann::json::exception &e) {
-                nhlog::crypto()->warn(
-                  "parsing error for key_request message: {} {}", e.what(), j_msg.dump(2));
+            std::string msg_type = j_msg.at("type").get<std::string>();
+
+            if (msg_type == to_string(mtx::events::EventType::RoomEncrypted)) {
+                try {
+                    olm::OlmMessage olm_msg = j_msg.get<olm::OlmMessage>();
+                    cache::client()->query_keys(
+                      olm_msg.sender,
+                      [olm_msg](const UserKeyCache &userKeys, mtx::http::RequestErr e) {
+                          if (e) {
+                              nhlog::crypto()->error(
+                                "Failed to query user keys, dropping olm message: {}", e);
+                              return;
+                          }
+                          try {
+                              handle_olm_message(std::move(olm_msg), userKeys);
+                          } catch (const std::exception &e) {
+                              nhlog::crypto()->warn("failed to handle olm message: {}", e.what());
+                          }
+                      });
+                } catch (const nlohmann::json::exception &e) {
+                    nhlog::crypto()->warn(
+                      "parsing error for olm message: {} {}", e.what(), j_msg.dump(2));
+                } catch (const std::invalid_argument &e) {
+                    nhlog::crypto()->warn(
+                      "validation error for olm message: {} {}", e.what(), j_msg.dump(2));
+                }
+
+            } else if (msg_type == to_string(mtx::events::EventType::RoomKeyRequest)) {
+                nhlog::crypto()->warn("handling key request event: {}", j_msg.dump(2));
+                try {
+                    mtx::events::DeviceEvent<mtx::events::msg::KeyRequest> req =
+                      j_msg.get<mtx::events::DeviceEvent<mtx::events::msg::KeyRequest>>();
+                    if (req.content.action == mtx::events::msg::RequestAction::Request)
+                        handle_key_request_message(req);
+                    else
+                        nhlog::crypto()->warn("ignore key request (unhandled action): {}",
+                                              req.content.request_id);
+                } catch (const nlohmann::json::exception &e) {
+                    nhlog::crypto()->warn(
+                      "parsing error for key_request message: {} {}", e.what(), j_msg.dump(2));
+                }
+            } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationAccept)) {
+                auto message =
+                  std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationAccept>>(msg);
+                ChatPage::instance()->receivedDeviceVerificationAccept(message.content);
+            } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationRequest)) {
+                auto message =
+                  std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationRequest>>(msg);
+                ChatPage::instance()->receivedDeviceVerificationRequest(message.content,
+                                                                        message.sender);
+            } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationCancel)) {
+                auto message =
+                  std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationCancel>>(msg);
+                ChatPage::instance()->receivedDeviceVerificationCancel(message.content);
+            } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationKey)) {
+                auto message =
+                  std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationKey>>(msg);
+                ChatPage::instance()->receivedDeviceVerificationKey(message.content);
+            } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationMac)) {
+                auto message =
+                  std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationMac>>(msg);
+                ChatPage::instance()->receivedDeviceVerificationMac(message.content);
+            } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationStart)) {
+                auto message =
+                  std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationStart>>(msg);
+                ChatPage::instance()->receivedDeviceVerificationStart(message.content,
+                                                                      message.sender);
+            } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationReady)) {
+                auto message =
+                  std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationReady>>(msg);
+                ChatPage::instance()->receivedDeviceVerificationReady(message.content);
+            } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationDone)) {
+                auto message =
+                  std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationDone>>(msg);
+                ChatPage::instance()->receivedDeviceVerificationDone(message.content);
+            } else if (auto e =
+                         std::get_if<mtx::events::DeviceEvent<mtx::events::msg::SecretRequest>>(
+                           &msg)) {
+                handle_secret_request(e, e->sender);
+            } else {
+                nhlog::crypto()->warn("unhandled event: {}", j_msg.dump(2));
             }
-        } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationAccept)) {
-            auto message =
-              std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationAccept>>(msg);
-            ChatPage::instance()->receivedDeviceVerificationAccept(message.content);
-        } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationRequest)) {
-            auto message =
-              std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationRequest>>(msg);
-            ChatPage::instance()->receivedDeviceVerificationRequest(message.content,
-                                                                    message.sender);
-        } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationCancel)) {
-            auto message =
-              std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationCancel>>(msg);
-            ChatPage::instance()->receivedDeviceVerificationCancel(message.content);
-        } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationKey)) {
-            auto message =
-              std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationKey>>(msg);
-            ChatPage::instance()->receivedDeviceVerificationKey(message.content);
-        } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationMac)) {
-            auto message =
-              std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationMac>>(msg);
-            ChatPage::instance()->receivedDeviceVerificationMac(message.content);
-        } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationStart)) {
-            auto message =
-              std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationStart>>(msg);
-            ChatPage::instance()->receivedDeviceVerificationStart(message.content, message.sender);
-        } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationReady)) {
-            auto message =
-              std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationReady>>(msg);
-            ChatPage::instance()->receivedDeviceVerificationReady(message.content);
-        } else if (msg_type == to_string(mtx::events::EventType::KeyVerificationDone)) {
-            auto message =
-              std::get<mtx::events::DeviceEvent<mtx::events::msg::KeyVerificationDone>>(msg);
-            ChatPage::instance()->receivedDeviceVerificationDone(message.content);
-        } else if (auto e =
-                     std::get_if<mtx::events::DeviceEvent<mtx::events::msg::SecretRequest>>(&msg)) {
-            handle_secret_request(e, e->sender);
-        } else {
-            nhlog::crypto()->warn("unhandled event: {}", j_msg.dump(2));
+        } catch (const std::exception &e) {
+            nhlog::crypto()->warn("failed to handle to-device message: {}", e.what());
         }
     }
 }

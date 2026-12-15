@@ -2197,10 +2197,19 @@ TimelineModel::cacheMedia(const QString &eventId,
               if (!file.open(QIODevice::WriteOnly))
                   return;
 
-              file.write(QByteArray(temp.data(), (int)temp.size()));
+              if (file.write(QByteArray(temp.data(), (int)temp.size())) !=
+                  static_cast<qint64>(temp.size())) {
+                  nhlog::ui()->warn("Error while saving file to: {}",
+                                    filename.filePath().toStdString());
+                  file.close();
+                  QFile::remove(filename.filePath());
+                  return;
+              }
               file.close();
           } catch (const std::exception &e) {
               nhlog::ui()->warn("Error while saving file to: {}", e.what());
+              QFile::remove(filename.filePath());
+              return;
           }
 
           utils::runOnGuiThread([self, callback, mxcUrl, path = filename.filePath()] {
