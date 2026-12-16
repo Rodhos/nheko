@@ -5,14 +5,17 @@
 import QtQuick
 import QtQuick.Controls
 import im.nheko
+import "./components"
 
 TextArea {
     id: r
 
     property alias cursorShape: cs.cursorShape
 
-    ToolTip.text: Nheko.punyLink(hoveredLink)
-    ToolTip.visible: hoveredLink || false
+    PlainToolTip {
+        text: Nheko.punyLink(r.hoveredLink)
+        visible: r.hoveredLink || false
+    }
     background: null
     bottomInset: 0
     bottomPadding: 0

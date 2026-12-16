@@ -53,9 +53,11 @@ Page {
             required property var model
             property color unimportantText: palette.buttonText
 
-            ToolTip.delay: Nheko.tooltipDelay
-            ToolTip.text: model.tooltip
-            ToolTip.visible: hovered && collapsed
+            PlainToolTip {
+                delay: Nheko.tooltipDelay
+                text: model.tooltip
+                visible: communityItem.hovered && collapsed
+            }
             height: avatarSize + 2 * Nheko.paddingMedium
             state: "normal"
             width: ListView.view.width - ((scrollbar.interactive && scrollbar.visible && scrollbar.parent) ? scrollbar.width : 0)

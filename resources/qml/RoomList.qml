@@ -470,9 +470,11 @@ Page {
             required property string time
             property color unimportantText: palette.buttonText
 
-            ToolTip.delay: Nheko.tooltipDelay
-            ToolTip.text: roomName
-            ToolTip.visible: hovered && collapsed
+            PlainToolTip {
+                delay: Nheko.tooltipDelay
+                text: roomName
+                visible: roomItem.hovered && collapsed
+            }
             height: avatarSize + 2 * Nheko.paddingMedium
             state: "normal"
             width: ListView.view.width - ((scrollbar.interactive && scrollbar.visible && scrollbar.parent) ? scrollbar.width : 0)

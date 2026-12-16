@@ -234,11 +234,15 @@ ApplicationWindow {
 
                         // Individual emoji
                         delegate: AbstractButton {
+                            id: emojiDelegate
+
                             width: stickerDim
                             height: stickerDim
                             hoverEnabled: true
-                            ToolTip.text: ":" + model.shortCode + ": - " + model.body
-                            ToolTip.visible: hovered
+                            PlainToolTip {
+                                text: ":" + model.shortCode + ": - " + model.body
+                                visible: emojiDelegate.hovered
+                            }
 
                             contentItem: Image {
                                 height: stickerDim

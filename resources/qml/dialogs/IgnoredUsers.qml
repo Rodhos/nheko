@@ -56,6 +56,7 @@ Window {
                 elide: Text.ElideRight
                 color: palette.text
                 text: modelData
+                textFormat: Text.PlainText
             }
 
             ImageButton {

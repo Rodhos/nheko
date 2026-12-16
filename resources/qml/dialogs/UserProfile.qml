@@ -95,6 +95,7 @@ ApplicationWindow {
                 visible: opacity > 0
                 opacity: 0
                 Layout.alignment: Qt.AlignHCenter
+                textFormat: Text.PlainText
             }
 
             SequentialAnimation {
@@ -364,6 +365,7 @@ ApplicationWindow {
                             font.bold: true
                             color: palette.text
                             text: deviceId
+                            textFormat: Text.PlainText
                         }
 
                         Image {
@@ -444,6 +446,7 @@ ApplicationWindow {
                         Layout.alignment: Qt.AlignLeft
                         elide: Text.ElideRight
                         color: palette.text
+                        textFormat: Text.PlainText
                         text: qsTr("Last seen %1 from %2").arg(new Date(lastTs).toLocaleString(Locale.ShortFormat)).arg(lastIp ? lastIp : "???")
                     }
 

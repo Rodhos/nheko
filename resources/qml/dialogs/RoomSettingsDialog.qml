@@ -91,6 +91,7 @@ ApplicationWindow {
                 visible: opacity > 0
                 opacity: 0
                 Layout.alignment: Qt.AlignHCenter
+                textFormat: Text.PlainText
                 wrapMode: Text.Wrap // somehow still doesn't wrap
                 Layout.fillWidth: true
             }

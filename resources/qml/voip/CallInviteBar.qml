@@ -50,6 +50,7 @@ Rectangle {
             Layout.leftMargin: 8
             font.pointSize: fontMetrics.font.pointSize * 1.1
             text: CallManager.callPartyDisplayName
+            textFormat: Text.PlainText
             color: "#000000"
         }
 

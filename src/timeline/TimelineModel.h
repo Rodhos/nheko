@@ -236,6 +236,7 @@ public:
         TypeString,
         IsOnlyEmoji,
         Body,
+        PlainBody,
         FormattedBody,
         FormattedStateEvent,
         IsSender,

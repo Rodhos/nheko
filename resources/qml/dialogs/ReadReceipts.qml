@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import ".."
+import "../components"
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
@@ -66,8 +67,10 @@ ApplicationWindow {
                     width: ListView.view.width
                     height: receiptLayout.implicitHeight + Nheko.paddingSmall * 2
                     hoverEnabled: true
-                    ToolTip.visible: hovered
-                    ToolTip.text: model.mxid
+                    PlainToolTip {
+                        visible: del.hovered
+                        text: model.mxid
+                    }
                     background: Rectangle {
                         color: del.hovered ? palette.dark : readReceiptsRoot.color
                     }

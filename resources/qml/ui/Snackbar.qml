@@ -51,6 +51,7 @@ Popup {
         color: palette.light
         width: Math.max(snackbar.Overlay.overlay? snackbar.Overlay.overlay.width/2 : 0, 400)
         text: snackbar.currentMessage
+        textFormat: Text.PlainText
         font.bold: true
     }
 
