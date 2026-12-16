@@ -702,8 +702,17 @@ utils::escapeBlacklistedHtml(const QString &rawStr)
                         if (tagName == QByteArrayLiteral("del") ||
                             (attrName == QByteArrayLiteral("src") && !val.startsWith("mxc://")))
                             return QByteArray();
-                        else
-                            return val;
+
+                        if (attrName == QByteArrayLiteral("href")) {
+                            const auto schemeEnd = val.indexOf(':');
+                            const auto scheme =
+                              schemeEnd > 0 ? val.left(schemeEnd).toLower() : QByteArray();
+                            if (scheme != "http" && scheme != "https" && scheme != "mailto" &&
+                                scheme != "matrix")
+                                return QByteArray();
+                        }
+
+                        return val;
                     };
 
                     attrStart = consumeSpaces(attrEnd);
