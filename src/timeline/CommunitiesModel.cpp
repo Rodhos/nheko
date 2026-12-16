@@ -4,6 +4,8 @@
 
 #include "CommunitiesModel.h"
 
+#include <QPointer>
+
 #include <mtx/responses/common.hpp>
 #include <set>
 
@@ -859,38 +861,46 @@ CommunitiesModel::updateSpaceStatus(QString space,
             child.via       = utils::roomVias(room.toStdString());
             child.suggested = true;
 
+            QPointer<ChatPage> page = ChatPage::instance();
             http::client()->send_state_event(
               space.toStdString(),
               room.toStdString(),
               child,
-              [space, room](mtx::responses::EventId, mtx::http::RequestErr err) {
-                  if (err) {
-                      ChatPage::instance()->showNotification(
+              [space, room, page](mtx::responses::EventId, mtx::http::RequestErr err) {
+                  utils::runOnGuiThread([space, room, page, err] {
+                      if (!page || !err)
+                          return;
+
+                      page->showNotification(
                         tr("Failed to update community: %1")
                           .arg(QString::fromStdString(err->matrix_error.error)));
                       nhlog::net()->error("Failed to update child {} of {}: {}",
                                           room.toStdString(),
                                           space.toStdString(),
                                           *err);
-                  }
+                  });
               });
         }
     } else {
         if (child.via && !child.via->empty()) {
+            QPointer<ChatPage> page = ChatPage::instance();
             http::client()->send_state_event(
               space.toStdString(),
               room.toStdString(),
               mtx::events::state::space::Child{},
-              [space, room](mtx::responses::EventId, mtx::http::RequestErr err) {
-                  if (err) {
-                      ChatPage::instance()->showNotification(
+              [space, room, page](mtx::responses::EventId, mtx::http::RequestErr err) {
+                  utils::runOnGuiThread([space, room, page, err] {
+                      if (!page || !err)
+                          return;
+
+                      page->showNotification(
                         tr("Failed to delete room from community: %1")
                           .arg(QString::fromStdString(err->matrix_error.error)));
                       nhlog::net()->error("Failed to delete child {} of {}: {}",
                                           room.toStdString(),
                                           space.toStdString(),
                                           *err);
-                  }
+                  });
               });
         }
     }
@@ -900,38 +910,46 @@ CommunitiesModel::updateSpaceStatus(QString space,
             parent.via       = utils::roomVias(room.toStdString());
             parent.canonical = canonical;
 
+            QPointer<ChatPage> page = ChatPage::instance();
             http::client()->send_state_event(
               room.toStdString(),
               space.toStdString(),
               parent,
-              [space, room](mtx::responses::EventId, mtx::http::RequestErr err) {
-                  if (err) {
-                      ChatPage::instance()->showNotification(
+              [space, room, page](mtx::responses::EventId, mtx::http::RequestErr err) {
+                  utils::runOnGuiThread([space, room, page, err] {
+                      if (!page || !err)
+                          return;
+
+                      page->showNotification(
                         tr("Failed to update community for room: %1")
                           .arg(QString::fromStdString(err->matrix_error.error)));
                       nhlog::net()->error("Failed to update parent {} of {}: {}",
                                           space.toStdString(),
                                           room.toStdString(),
                                           *err);
-                  }
+                  });
               });
         }
     } else {
         if (parent.via && !parent.via->empty()) {
+            QPointer<ChatPage> page = ChatPage::instance();
             http::client()->send_state_event(
               room.toStdString(),
               space.toStdString(),
               mtx::events::state::space::Parent{},
-              [space, room](mtx::responses::EventId, mtx::http::RequestErr err) {
-                  if (err) {
-                      ChatPage::instance()->showNotification(
+              [space, room, page](mtx::responses::EventId, mtx::http::RequestErr err) {
+                  utils::runOnGuiThread([space, room, page, err] {
+                      if (!page || !err)
+                          return;
+
+                      page->showNotification(
                         tr("Failed to remove community from room: %1")
                           .arg(QString::fromStdString(err->matrix_error.error)));
                       nhlog::net()->error("Failed to delete parent {} of {}: {}",
                                           space.toStdString(),
                                           room.toStdString(),
                                           *err);
-                  }
+                  });
               });
         }
     }

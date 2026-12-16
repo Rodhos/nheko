@@ -5,6 +5,7 @@
 #include "PowerlevelsEditModels.h"
 
 #include <QCoreApplication>
+#include <QPointer>
 #include <QTimer>
 
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include "ChatPage.h"
 #include "Logging.h"
 #include "MatrixClient.h"
+#include "Utils.h"
 
 PowerlevelsTypeListModel::PowerlevelsTypeListModel(
   const std::string &rid,
@@ -653,14 +655,17 @@ PowerlevelEditingModels::commit()
 {
     powerLevels_ = calculateNewPowerlevel();
 
+    QPointer<ChatPage> page = ChatPage::instance();
     http::client()->send_state_event(
-      room_id_, powerLevels_, [](const mtx::responses::EventId &, mtx::http::RequestErr e) {
-          if (e) {
+      room_id_, powerLevels_, [page](const mtx::responses::EventId &, mtx::http::RequestErr e) {
+          utils::runOnGuiThread([page, e] {
+              if (!page || !e)
+                  return;
+
               nhlog::net()->error("Failed to send PL event: {}", *e);
-              ChatPage::instance()->showNotification(
-                tr("Failed to update powerlevel: %1")
-                  .arg(QString::fromStdString(e->matrix_error.error)));
-          }
+              page->showNotification(tr("Failed to update powerlevel: %1")
+                                       .arg(QString::fromStdString(e->matrix_error.error)));
+          });
       });
 }
 
@@ -767,29 +772,32 @@ struct PowerLevelApplier
         if (spaces.empty())
             return;
 
-        auto room_id_ = spaces.back();
+        auto room_id_           = spaces.back();
+        QPointer<ChatPage> page = ChatPage::instance();
         http::client()->send_state_event(
           room_id_,
           pl,
-          [self = *this](const mtx::responses::EventId &, mtx::http::RequestErr e) mutable {
-              if (e) {
-                  if (e->status_code == 429 && e->matrix_error.retry_after.count() != 0) {
-                      ChatPage::instance()->callFunctionOnGuiThread(
-                        [self = std::move(self), interval = e->matrix_error.retry_after]() {
-                            QTimer::singleShot(interval,
-                                               ChatPage::instance(),
-                                               [self = std::move(self)]() mutable { self.next(); });
-                        });
+          [self = *this, page](const mtx::responses::EventId &, mtx::http::RequestErr e) mutable {
+              utils::runOnGuiThread([self = std::move(self), page, e]() mutable {
+                  if (!page)
                       return;
-                  }
 
-                  nhlog::net()->error("Failed to send PL event: {}", *e);
-                  ChatPage::instance()->showNotification(
-                    QCoreApplication::translate("PowerLevels", "Failed to update powerlevel: %1")
-                      .arg(QString::fromStdString(e->matrix_error.error)));
-              }
-              self.spaces.pop_back();
-              self.next();
+                  if (e) {
+                      if (e->status_code == 429 && e->matrix_error.retry_after.count() != 0) {
+                          QTimer::singleShot(e->matrix_error.retry_after,
+                                             page,
+                                             [self = std::move(self)]() mutable { self.next(); });
+                          return;
+                      }
+
+                      nhlog::net()->error("Failed to send PL event: {}", *e);
+                      page->showNotification(QCoreApplication::translate(
+                                               "PowerLevels", "Failed to update powerlevel: %1")
+                                               .arg(QString::fromStdString(e->matrix_error.error)));
+                  }
+                  self.spaces.pop_back();
+                  self.next();
+              });
           });
     }
 };

@@ -4,10 +4,13 @@
 
 #include "EventExpiry.h"
 
+#include <QPointer>
+
 #include "Cache_p.h"
 #include "Logging.h"
 #include "MainWindow.h"
 #include "MatrixClient.h"
+#include "Utils.h"
 #include "timeline/TimelineModel.h"
 
 void
@@ -42,24 +45,29 @@ EventExpiry::load()
 void
 EventExpiry::save()
 {
+    QPointer<MainWindow> window = MainWindow::instance();
     if (roomid_.isEmpty())
-        http::client()->put_account_data(event, [](mtx::http::RequestErr e) {
-            if (e) {
+        http::client()->put_account_data(event, [window](mtx::http::RequestErr e) {
+            utils::runOnGuiThread([window, e] {
+                if (!window || !e)
+                    return;
+
                 nhlog::net()->error("Failed to set hidden events: {}", *e);
-                MainWindow::instance()->showNotification(
-                  tr("Failed to set hidden events: %1")
-                    .arg(QString::fromStdString(e->matrix_error.error)));
-            }
+                window->showNotification(tr("Failed to set hidden events: %1")
+                                           .arg(QString::fromStdString(e->matrix_error.error)));
+            });
         });
     else
         http::client()->put_room_account_data(
-          roomid_.toStdString(), event, [](mtx::http::RequestErr e) {
-              if (e) {
+          roomid_.toStdString(), event, [window](mtx::http::RequestErr e) {
+              utils::runOnGuiThread([window, e] {
+                  if (!window || !e)
+                      return;
+
                   nhlog::net()->error("Failed to set hidden events: {}", *e);
-                  MainWindow::instance()->showNotification(
-                    tr("Failed to set hidden events: %1")
-                      .arg(QString::fromStdString(e->matrix_error.error)));
-              }
+                  window->showNotification(tr("Failed to set hidden events: %1")
+                                             .arg(QString::fromStdString(e->matrix_error.error)));
+              });
           });
 }
 
