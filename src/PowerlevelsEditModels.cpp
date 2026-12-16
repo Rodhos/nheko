@@ -12,6 +12,8 @@
 #include <set>
 #include <unordered_set>
 
+#include <mtx/responses/common.hpp>
+
 #include "Cache.h"
 #include "Cache_p.h"
 #include "ChatPage.h"
@@ -655,18 +657,19 @@ PowerlevelEditingModels::commit()
 {
     powerLevels_ = calculateNewPowerlevel();
 
-    QPointer<ChatPage> page = ChatPage::instance();
     http::client()->send_state_event(
-      room_id_, powerLevels_, [page](const mtx::responses::EventId &, mtx::http::RequestErr e) {
-          utils::runOnGuiThread([page, e] {
-              if (!page || !e)
-                  return;
+      room_id_,
+      powerLevels_,
+      utils::onGuiThread(
+        ChatPage::instance(),
+        [](ChatPage *page, const mtx::responses::EventId &, mtx::http::RequestErr e) {
+            if (!e)
+                return;
 
-              nhlog::net()->error("Failed to send PL event: {}", *e);
-              page->showNotification(tr("Failed to update powerlevel: %1")
-                                       .arg(QString::fromStdString(e->matrix_error.error)));
-          });
-      });
+            nhlog::net()->error("Failed to send PL event: {}", *e);
+            page->showNotification(tr("Failed to update powerlevel: %1")
+                                     .arg(QString::fromStdString(e->matrix_error.error)));
+        }));
 }
 
 void
@@ -772,16 +775,13 @@ struct PowerLevelApplier
         if (spaces.empty())
             return;
 
-        auto room_id_           = spaces.back();
-        QPointer<ChatPage> page = ChatPage::instance();
+        auto room_id_ = spaces.back();
+        auto page     = QPointer<ChatPage>(ChatPage::instance());
         http::client()->send_state_event(
           room_id_,
           pl,
           [self = *this, page](const mtx::responses::EventId &, mtx::http::RequestErr e) mutable {
-              utils::runOnGuiThread([self = std::move(self), page, e]() mutable {
-                  if (!page)
-                      return;
-
+              utils::onGuiThread(page, [self = std::move(self), e](ChatPage *page) mutable {
                   if (e) {
                       if (e->status_code == 429 && e->matrix_error.retry_after.count() != 0) {
                           QTimer::singleShot(e->matrix_error.retry_after,
@@ -797,7 +797,7 @@ struct PowerLevelApplier
                   }
                   self.spaces.pop_back();
                   self.next();
-              });
+              })();
           });
     }
 };

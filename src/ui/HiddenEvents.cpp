@@ -4,8 +4,6 @@
 
 #include "HiddenEvents.h"
 
-#include <QPointer>
-
 #include "Cache_p.h"
 #include "Logging.h"
 #include "MainWindow.h"
@@ -87,30 +85,19 @@ HiddenEvents::save()
     mtx::events::account_data::nheko_extensions::HiddenEvents hiddenEvents;
     hiddenEvents.hidden_event_types = hiddenEvents_;
 
-    QPointer<MainWindow> window = MainWindow::instance();
+    auto onResult =
+      utils::onGuiThread(MainWindow::instance(), [](MainWindow *window, mtx::http::RequestErr e) {
+          if (!e)
+              return;
+
+          nhlog::net()->error("Failed to set hidden events: {}", *e);
+          window->showNotification(tr("Failed to set hidden events: %1")
+                                     .arg(QString::fromStdString(e->matrix_error.error)));
+      });
     if (roomid_.isEmpty())
-        http::client()->put_account_data(hiddenEvents, [window](mtx::http::RequestErr e) {
-            utils::runOnGuiThread([window, e] {
-                if (!window || !e)
-                    return;
-
-                nhlog::net()->error("Failed to set hidden events: {}", *e);
-                window->showNotification(tr("Failed to set hidden events: %1")
-                                           .arg(QString::fromStdString(e->matrix_error.error)));
-            });
-        });
+        http::client()->put_account_data(hiddenEvents, onResult);
     else
-        http::client()->put_room_account_data(
-          roomid_.toStdString(), hiddenEvents, [window](mtx::http::RequestErr e) {
-              utils::runOnGuiThread([window, e] {
-                  if (!window || !e)
-                      return;
-
-                  nhlog::net()->error("Failed to set hidden events: {}", *e);
-                  window->showNotification(tr("Failed to set hidden events: %1")
-                                             .arg(QString::fromStdString(e->matrix_error.error)));
-              });
-          });
+        http::client()->put_room_account_data(roomid_.toStdString(), hiddenEvents, onResult);
 }
 
 #include "moc_HiddenEvents.cpp"

@@ -451,9 +451,8 @@ cacheDirectoryName(const QString &userid, const QString &profile)
 static void
 secureCacheDirectory(const QString &path)
 {
-    if (!QFile::setPermissions(path,
-                               QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                                 QFileDevice::ExeOwner))
+    if (!QFile::setPermissions(
+          path, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
         nhlog::db()->warn("Failed to restrict permissions on state directory {}",
                           path.toStdString());
 }
@@ -5383,10 +5382,9 @@ Cache::markUserKeysOutOfDate(lmdb::txn &txn,
                       return;
                   }
 
-                  utils::runOnGuiThread([self, sync_token, keys] {
-                      if (self)
-                          emit self->userKeysUpdate(sync_token, keys);
-                  });
+                  utils::onGuiThread(self, [sync_token, keys](Cache *self) {
+                      emit self->userKeysUpdate(sync_token, keys);
+                  })();
               });
             query.device_keys.clear();
         }
@@ -5404,10 +5402,9 @@ Cache::markUserKeysOutOfDate(lmdb::txn &txn,
                   return;
               }
 
-              utils::runOnGuiThread([self, sync_token, keys] {
-                  if (self)
-                      emit self->userKeysUpdate(sync_token, keys);
-              });
+              utils::onGuiThread(self, [sync_token, keys](Cache *self) {
+                  emit self->userKeysUpdate(sync_token, keys);
+              })();
           });
 }
 
@@ -5473,20 +5470,14 @@ Cache::query_keys(const std::string &user_id,
               nhlog::net()->warn("failed to query device keys: {},{}",
                                  mtx::errors::to_string(err->matrix_error.errcode),
                                  static_cast<int>(err->status_code));
-              utils::runOnGuiThread([self, cb, err] {
-                  if (self)
-                      cb({}, err);
-              });
+              utils::onGuiThread(self, [cb, err](Cache *) { cb({}, err); })();
               return;
           }
 
-          utils::runOnGuiThread([self, last_changed, res, user_id] {
-              if (!self)
-                  return;
-
+          utils::onGuiThread(self, [last_changed, res, user_id](Cache *self) {
               emit self->userKeysUpdate(last_changed, res);
               emit self->userKeysUpdateFinalize(user_id);
-          });
+          })();
       });
 }
 

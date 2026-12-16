@@ -36,13 +36,10 @@ public:
 
     void toastActivated() const
     {
-        auto self = manager;
-        utils::runOnGuiThread([self, roomId = roomid, eventId = eventid] {
-            if (!self)
-                return;
-
-            emit self->notificationClicked(roomId, eventId);
-        });
+        utils::onGuiThread(manager,
+                           [roomId = roomid, eventId = eventid](NotificationsManager *self) {
+                               emit self->notificationClicked(roomId, eventId);
+                           })();
     }
     void toastActivated(int) const {}
     void toastFailed() const { std::wcout << L"Error showing current toast" << std::endl; }
@@ -95,14 +92,11 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
 
     QString iconPath;
     if (!icon.isNull()) {
-        const auto avatarDir =
-          QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
-            .filePath(QStringLiteral("notification-avatars"));
+        const auto avatarDir = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
+                                 .filePath(QStringLiteral("notification-avatars"));
         if (media_files::ensurePrivateDirectory(avatarDir)) {
-            const auto roomHash =
-              QString::fromLatin1(QCryptographicHash::hash(roomid.toUtf8(),
-                                                           QCryptographicHash::Sha256)
-                                    .toHex());
+            const auto roomHash = QString::fromLatin1(
+              QCryptographicHash::hash(roomid.toUtf8(), QCryptographicHash::Sha256).toHex());
             const auto candidate =
               QDir(avatarDir).filePath(roomHash + QStringLiteral("-room-avatar.png"));
 
@@ -121,25 +115,17 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
         MxcImageProvider::download(
           imageUrl.mid(6),
           QSize(200, 80),
-          [self = QPointer<NotificationsManager>(this),
-           roomid,
-           eventid,
-           room_name,
-           formatNotification,
-           iconPath](QString, QSize, QImage, QString imgPath) {
-              utils::runOnGuiThread(
-                [self, roomid, eventid, room_name, formatNotification, iconPath, imgPath] {
-                    if (!self)
-                        return;
-
-                    if (imgPath.isEmpty())
-                        self->systemPostNotification(
-                          roomid, eventid, room_name, formatNotification, iconPath, "");
-                    else
-                        self->systemPostNotification(
-                          roomid, eventid, room_name, formatNotification, iconPath, imgPath);
-                });
-          },
+          utils::onGuiThread(
+            this,
+            [roomid, eventid, room_name, formatNotification, iconPath](
+              NotificationsManager *self, QString, QSize, QImage, QString imgPath) {
+                if (imgPath.isEmpty())
+                    self->systemPostNotification(
+                      roomid, eventid, room_name, formatNotification, iconPath, "");
+                else
+                    self->systemPostNotification(
+                      roomid, eventid, room_name, formatNotification, iconPath, imgPath);
+            }),
           true,
           0,
           true,

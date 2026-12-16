@@ -11,7 +11,6 @@
 #include <QDBusPendingReply>
 #include <QDebug>
 #include <QImage>
-#include <QPointer>
 #include <QRegularExpression>
 #include <QStringBuilder>
 #include <QTextDocumentFragment>
@@ -114,24 +113,16 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
     const auto replaces_event_id =
       QString::fromStdString(mtx::accessors::relations(notification.event).replaces().value_or(""));
 
-    auto postNotif = [self = QPointer<NotificationsManager>(this),
-                      room_id,
-                      event_id,
-                      room_name,
-                      icon,
-                      replaces_event_id](QString text) {
-        utils::runOnGuiThread(
-          [self, room_id, event_id, room_name, icon, text, replaces_event_id] {
-              if (!self)
-                  return;
-
-              if (replaces_event_id.isEmpty())
-                  emit self->systemPostNotificationCb(room_id, event_id, room_name, text, icon);
-              else
-                  emit self->systemPostNotificationCb(
-                    room_id, replaces_event_id, room_name, text, icon);
-          });
-    };
+    auto postNotif = utils::onGuiThread(
+      this,
+      [room_id, event_id, room_name, icon, replaces_event_id](NotificationsManager *self,
+                                                              QString text) {
+          if (replaces_event_id.isEmpty())
+              emit self->systemPostNotificationCb(room_id, event_id, room_name, text, icon);
+          else
+              emit self->systemPostNotificationCb(
+                room_id, replaces_event_id, room_name, text, icon);
+      });
 
     QString template_ = getMessageTemplate(notification, hasMarkup_);
     // TODO: decrypt this message if the decryption setting is on in the UserSettings
@@ -144,8 +135,7 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
 
     if (hasMarkup_) {
         const auto imageUrl = QString::fromStdString(mtx::accessors::url(notification.event));
-        if (hasImages_ && allowShowingImages(notification) &&
-            media_url::isValidMxcUri(imageUrl) &&
+        if (hasImages_ && allowShowingImages(notification) && media_url::isValidMxcUri(imageUrl) &&
             (mtx::accessors::msg_type(notification.event) == mtx::events::MessageType::Image ||
              mtx::accessors::event_type(notification.event) == mtx::events::EventType::Sticker)) {
             MxcImageProvider::download(

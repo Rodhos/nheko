@@ -7,7 +7,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMimeDatabase>
-#include <QPointer>
 
 #include <mtx/events/mscs/image_packs.hpp>
 #include <nlohmann/json.hpp>
@@ -378,20 +377,19 @@ SingleImagePackModel::addStickers(QList<QUrl> files)
           bytes.toStdString(),
           QMimeDatabase().mimeTypeForFile(f.toLocalFile()).name().toStdString(),
           filename,
-          [self = QPointer<SingleImagePackModel>(this), basename, info](
-            const mtx::responses::ContentURI &uri, mtx::http::RequestErr e) {
-              utils::runOnGuiThread([self, uri, basename, info, e] {
-                  if (e) {
-                      ChatPage::instance()->showNotification(
-                        tr("Failed to upload image: %1")
-                          .arg(QString::fromStdString(e->matrix_error.error)));
-                      return;
-                  }
+          utils::onGuiThread(this,
+                             [basename, info](SingleImagePackModel *self,
+                                              const mtx::responses::ContentURI &uri,
+                                              mtx::http::RequestErr e) {
+                                 if (e) {
+                                     ChatPage::instance()->showNotification(
+                                       tr("Failed to upload image: %1")
+                                         .arg(QString::fromStdString(e->matrix_error.error)));
+                                     return;
+                                 }
 
-                  if (self)
-                      emit self->addImage(uri.content_uri, basename, info);
-              });
-          });
+                                 emit self->addImage(uri.content_uri, basename, info);
+                             }));
     }
 }
 
@@ -411,20 +409,19 @@ SingleImagePackModel::setAvatar(QUrl f)
       bytes.toStdString(),
       QMimeDatabase().mimeTypeForFile(f.toLocalFile()).name().toStdString(),
       filename,
-      [self = QPointer<SingleImagePackModel>(this)](const mtx::responses::ContentURI &uri,
-                                                    mtx::http::RequestErr e) {
-          utils::runOnGuiThread([self, uri, e] {
-              if (e) {
-                  ChatPage::instance()->showNotification(
-                    tr("Failed to upload image: %1")
-                      .arg(QString::fromStdString(e->matrix_error.error)));
-                  return;
-              }
+      utils::onGuiThread(this,
+                         [](SingleImagePackModel *self,
+                            const mtx::responses::ContentURI &uri,
+                            mtx::http::RequestErr e) {
+                             if (e) {
+                                 ChatPage::instance()->showNotification(
+                                   tr("Failed to upload image: %1")
+                                     .arg(QString::fromStdString(e->matrix_error.error)));
+                                 return;
+                             }
 
-              if (self)
-                  emit self->avatarUploaded(QString::fromStdString(uri.content_uri));
-          });
-      });
+                             emit self->avatarUploaded(QString::fromStdString(uri.content_uri));
+                         }));
 }
 
 void

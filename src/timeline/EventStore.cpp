@@ -56,7 +56,7 @@ EventStore::EventStore(std::string room_id, QObject *)
               }
           }
       },
-      Qt::QueuedConnection);
+      Qt::DirectConnection);
 
     connect(
       this,
@@ -95,7 +95,7 @@ EventStore::EventStore(std::string room_id, QObject *)
               }
           }
       },
-      Qt::QueuedConnection);
+      Qt::DirectConnection);
 
     connect(this, &EventStore::processPending, this, [this]() {
         if (!current_txn.empty()) {
@@ -135,20 +135,13 @@ EventStore::EventStore(std::string room_id, QObject *)
                                                txn_id,
                                                err->matrix_error.error,
                                                status_code);
-                            utils::runOnGuiThread([self, txn_id] {
-                                if (self)
-                                    emit self->messageFailed(txn_id);
-                            });
+                            utils::onGuiThread(self, [txn_id](EventStore *self) {
+                                emit self->messageFailed(txn_id);
+                            })();
                             return;
                         }
 
-                        if (!self)
-                            return;
-
-                        utils::runOnGuiThread([self, txn_id, e, event_id] {
-                            if (!self)
-                                return;
-
+                        utils::onGuiThread(self, [txn_id, e, event_id](EventStore *self) {
                             emit self->messageSent(txn_id, event_id.event_id.to_string());
                             if constexpr (std::is_same_v<decltype(e.content),
                                                          mtx::events::msg::Encrypted>) {
@@ -161,7 +154,7 @@ EventStore::EventStore(std::string room_id, QObject *)
                                     }
                                 }
                             }
-                        });
+                        })();
                     });
           },
           event.value());
@@ -854,28 +847,24 @@ EventStore::get(const std::string &id,
     if (!event_ptr) {
         auto event = cache::client()->getEvent(room_id_, index.id);
         if (!event) {
-            http::client()->get_event(room_id_,
-                                      index.id,
-                                      [self      = QPointer<EventStore>(this),
-                                       relatedTo = std::string(related_to),
-                                       id        = index.id](
-                                        const mtx::events::collections::TimelineEvents &timeline,
-                                        mtx::http::RequestErr err) {
-                                          utils::runOnGuiThread(
-                                            [self, relatedTo, id, timeline, err] {
-                                                if (err) {
-                                                    nhlog::net()->error(
-                                                      "Failed to retrieve event with id {}, which "
-                                                      "was requested to show the replyTo for event "
-                                                      "{}",
-                                                      id,
-                                                      relatedTo);
-                                                    return;
-                                                }
-                                                if (self)
-                                                    emit self->eventFetched(id, relatedTo, timeline);
-                                            });
-                                      });
+            http::client()->get_event(
+              room_id_,
+              index.id,
+              [self      = QPointer<EventStore>(this),
+               relatedTo = std::string(related_to),
+               id        = index.id](const mtx::events::collections::TimelineEvents &timeline,
+                              mtx::http::RequestErr err) {
+                  if (err) {
+                      nhlog::net()->error("Failed to retrieve event with id {}, which was "
+                                          "requested to show the replyTo for event {}",
+                                          id,
+                                          relatedTo);
+                      return;
+                  }
+                  utils::onGuiThread(self, [relatedTo, id, timeline](EventStore *self) {
+                      emit self->eventFetched(id, relatedTo, timeline);
+                  })();
+              });
             return nullptr;
         }
         event_ptr = new mtx::events::collections::TimelineEvents(std::move(*event));
@@ -947,31 +936,27 @@ EventStore::fetchMore()
 
     http::client()->messages(
       opts,
-      [self = QPointer<EventStore>(this), opts](const mtx::responses::Messages &res,
-                                                mtx::http::RequestErr err) {
-          utils::runOnGuiThread([self, opts, res, err]() mutable {
-              if (cache::client()->previousBatchToken(opts.room_id) != opts.from) {
-                  nhlog::net()->warn("Cache cleared while fetching more messages, dropping "
-                                     "/messages response");
-                  if (self)
-                      emit self->fetchedMore();
-                  return;
-              }
-              if (err) {
-                  nhlog::net()->error("failed to call /messages ({}): {} - {} - {}",
-                                      opts.room_id,
-                                      mtx::errors::to_string(err->matrix_error.errcode),
-                                      err->matrix_error.error,
-                                      err->parse_error);
-                  if (self)
-                      emit self->fetchedMore();
-                  return;
-              }
+      utils::onGuiThread(
+        this,
+        [opts](EventStore *self, const mtx::responses::Messages &res, mtx::http::RequestErr err) {
+            if (cache::client()->previousBatchToken(opts.room_id) != opts.from) {
+                nhlog::net()->warn("Cache cleared while fetching more messages, dropping "
+                                   "/messages response");
+                emit self->fetchedMore();
+                return;
+            }
+            if (err) {
+                nhlog::net()->error("failed to call /messages ({}): {} - {} - {}",
+                                    opts.room_id,
+                                    mtx::errors::to_string(err->matrix_error.errcode),
+                                    err->matrix_error.error,
+                                    err->parse_error);
+                emit self->fetchedMore();
+                return;
+            }
 
-              if (self)
-                  emit self->oldMessagesRetrieved(std::move(res));
-          });
-      });
+            emit self->oldMessagesRetrieved(res);
+        }));
 }
 
 #include "moc_EventStore.cpp"

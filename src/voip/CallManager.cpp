@@ -846,18 +846,15 @@ void
 CallManager::retrieveTurnServer()
 {
     QPointer<CallManager> self = this;
-    http::client()->get_turn_server(
-      [self](const mtx::responses::TurnServer &res, mtx::http::RequestErr err) {
-          utils::runOnGuiThread([self, res, err] {
-              if (!self)
-                  return;
-              if (err) {
-                  self->turnServerTimer_.setInterval(5000);
-                  return;
-              }
-              emit self->turnServerRetrieved(res);
-          });
-      });
+    http::client()->get_turn_server(utils::onGuiThread(
+      self,
+      [](CallManager *self, const mtx::responses::TurnServer &res, mtx::http::RequestErr err) {
+          if (err) {
+              self->turnServerTimer_.setInterval(5000);
+              return;
+          }
+          emit self->turnServerRetrieved(res);
+      }));
 }
 
 void

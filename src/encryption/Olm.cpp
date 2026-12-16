@@ -12,6 +12,7 @@
 #include <fmt/ranges.h>
 #include <nlohmann/json.hpp>
 
+#include <memory>
 #include <ranges>
 #include <variant>
 
@@ -983,17 +984,14 @@ download_full_keybackup()
               }
           }
 
-          utils::runOnGuiThread([page, keys = std::move(allKeys)] {
-              if (!page)
-                  return;
-
+          utils::onGuiThread(page, [keys = std::move(allKeys)](ChatPage *) {
               try {
                   cache::importSessionKeys(keys);
                   nhlog::crypto()->debug("Storing full online key backup completed.");
               } catch (const lmdb::error &e) {
                   nhlog::crypto()->critical("failed to save inbound megolm session: {}", e.what());
               }
-          });
+          })();
       });
 }
 void
@@ -1026,63 +1024,59 @@ lookup_keybackup(const std::string &room, const std::string &session_id)
       session_id,
       [room, session_id, sessionDecryptionKey, page](
         const mtx::responses::backup::SessionBackup &bk, mtx::http::RequestErr err) {
-          utils::runOnGuiThread([room, session_id, sessionDecryptionKey, page, bk, err] {
-              if (!page)
+          if (err) {
+              if (err->status_code != 404)
+                  nhlog::crypto()->error("Failed to dowload key {}:{}: {} - {}",
+                                         room,
+                                         session_id,
+                                         mtx::errors::to_string(err->matrix_error.errcode),
+                                         err->matrix_error.error);
+              return;
+          }
+          try {
+              auto session = decrypt_session(bk.session_data, sessionDecryptionKey);
+
+              if (session.algorithm != mtx::crypto::MEGOLM_ALGO)
+                  // don't know this algorithm
                   return;
 
-              if (err) {
-                  if (err->status_code != 404)
-                      nhlog::crypto()->error("Failed to dowload key {}:{}: {} - {}",
-                                             room,
-                                             session_id,
-                                             mtx::errors::to_string(err->matrix_error.errcode),
-                                             err->matrix_error.error);
-                  return;
-              }
-              try {
-                  auto session = decrypt_session(bk.session_data, sessionDecryptionKey);
+              MegolmSessionIndex index;
+              index.room_id    = room;
+              index.session_id = session_id;
 
-                  if (session.algorithm != mtx::crypto::MEGOLM_ALGO)
-                      // don't know this algorithm
-                      return;
+              GroupSessionData data{};
+              data.forwarding_curve25519_key_chain = session.forwarding_curve25519_key_chain;
+              data.sender_claimed_ed25519_key      = session.sender_claimed_keys["ed25519"];
+              data.sender_key                      = session.sender_key;
 
-                  MegolmSessionIndex index;
-                  index.room_id    = room;
-                  index.session_id = session_id;
+              // online key backup can't be trusted, because anyone can upload to it.
+              data.trusted = false;
 
-                  GroupSessionData data{};
-                  data.forwarding_curve25519_key_chain = session.forwarding_curve25519_key_chain;
-                  data.sender_claimed_ed25519_key      = session.sender_claimed_keys["ed25519"];
-                  data.sender_key                      = session.sender_key;
+              auto megolm_session =
+                olm::client()->import_inbound_group_session(session.session_key);
 
-                  // online key backup can't be trusted, because anyone can upload to it.
-                  data.trusted = false;
+              if (!cache::inboundMegolmSessionExists(index) ||
+                  olm_inbound_group_session_first_known_index(megolm_session.get()) <
+                    olm_inbound_group_session_first_known_index(
+                      cache::getInboundMegolmSession(index).get())) {
+                  cache::saveInboundMegolmSession(index, std::move(megolm_session), data);
 
-                  auto megolm_session =
-                    olm::client()->import_inbound_group_session(session.session_key);
+                  nhlog::crypto()->info("imported inbound megolm session "
+                                        "from key backup ({}, {})",
+                                        room,
+                                        session_id);
 
-                  if (!cache::inboundMegolmSessionExists(index) ||
-                      olm_inbound_group_session_first_known_index(megolm_session.get()) <
-                        olm_inbound_group_session_first_known_index(
-                          cache::getInboundMegolmSession(index).get())) {
-                      cache::saveInboundMegolmSession(index, std::move(megolm_session), data);
-
-                      nhlog::crypto()->info("imported inbound megolm session "
-                                            "from key backup ({}, {})",
-                                            room,
-                                            session_id);
-
+                  utils::onGuiThread(page, [index](ChatPage *page) {
                       page->receivedSessionKey(index.room_id, index.session_id);
-                  }
-              } catch (const lmdb::error &e) {
-                  nhlog::crypto()->critical("failed to save inbound megolm session: {}", e.what());
-                  return;
-              } catch (const mtx::crypto::olm_exception &e) {
-                  nhlog::crypto()->critical("failed to import inbound megolm session: {}",
-                                            e.what());
-                  return;
+                  })();
               }
-          });
+          } catch (const lmdb::error &e) {
+              nhlog::crypto()->critical("failed to save inbound megolm session: {}", e.what());
+              return;
+          } catch (const mtx::crypto::olm_exception &e) {
+              nhlog::crypto()->critical("failed to import inbound megolm session: {}", e.what());
+              return;
+          }
       });
 }
 
@@ -1356,7 +1350,8 @@ send_encrypted_to_device_messages(const std::map<std::string, std::vector<std::s
 {
     static QMap<std::pair<std::string, std::string>, qint64> rateLimit;
 
-    nlohmann::json ev_json = std::visit([](const auto &e) { return nlohmann::json(e); }, event);
+    auto ev_json = std::make_shared<const nlohmann::json>(
+      std::visit([](const auto &e) { return nlohmann::json(e); }, event));
 
     std::map<std::string, std::vector<std::string>> keysToQuery;
     mtx::requests::ClaimKeys claims;
@@ -1429,7 +1424,7 @@ send_encrypted_to_device_messages(const std::map<std::string, std::vector<std::s
                 messages[mtx::identifiers::parse<mtx::identifiers::User>(user)][device] =
                   olm::client()
                     ->create_olm_encrypted_content(session->get(),
-                                                   ev_json,
+                                                   *ev_json,
                                                    UserId(user),
                                                    d.keys.at("ed25519:" + device),
                                                    device_curve)
@@ -1463,101 +1458,96 @@ send_encrypted_to_device_messages(const std::map<std::string, std::vector<std::s
           });
 
     auto BindPks = [ev_json](decltype(pks) pks_temp) {
-        return [pks = pks_temp, ev_json](const mtx::responses::ClaimKeys &res,
-                                         mtx::http::RequestErr err) {
-            utils::runOnGuiThread([pks, ev_json, res, err] {
-                if (err) {
-                    nhlog::net()->warn("failed to claim one-time keys: {}",
-                                       err->matrix_error.error);
-                    return;
+        return [pks = std::move(pks_temp), ev_json](const mtx::responses::ClaimKeys &res,
+                                                    mtx::http::RequestErr err) {
+            if (err) {
+                nhlog::net()->warn("failed to claim one-time keys: {}", err->matrix_error.error);
+                return;
+            }
+
+            std::map<mtx::identifiers::User, std::map<std::string, mtx::events::msg::OlmEncrypted>>
+              messages;
+            auto currentTime = QDateTime::currentSecsSinceEpoch();
+            std::vector<std::pair<std::string, mtx::crypto::OlmSessionPtr>> sessionsToPersist;
+
+            for (const auto &[user_id, retrieved_devices] : res.one_time_keys) {
+                nhlog::net()->debug("claimed keys for {}", user_id);
+                if (retrieved_devices.size() == 0) {
+                    nhlog::net()->debug("no one-time keys found for user_id: {}", user_id);
+                    continue;
                 }
 
-                std::map<mtx::identifiers::User,
-                         std::map<std::string, mtx::events::msg::OlmEncrypted>>
-                  messages;
-                auto currentTime = QDateTime::currentSecsSinceEpoch();
-                std::vector<std::pair<std::string, mtx::crypto::OlmSessionPtr>> sessionsToPersist;
+                for (const auto &rd : retrieved_devices) {
+                    const auto device_id = rd.first;
 
-                for (const auto &[user_id, retrieved_devices] : res.one_time_keys) {
-                    nhlog::net()->debug("claimed keys for {}", user_id);
-                    if (retrieved_devices.size() == 0) {
-                        nhlog::net()->debug("no one-time keys found for user_id: {}", user_id);
+                    nhlog::net()->debug("{} : \n {}", device_id, rd.second.dump(2));
+
+                    if (rd.second.empty() || !rd.second.begin()->contains("key")) {
+                        nhlog::net()->warn("Skipping device {} as it has no key.", device_id);
                         continue;
                     }
 
-                    for (const auto &rd : retrieved_devices) {
-                        const auto device_id = rd.first;
+                    auto otk = rd.second.begin()->at("key").get<std::string>();
 
-                        nhlog::net()->debug("{} : \n {}", device_id, rd.second.dump(2));
+                    auto sign_key = pks.at(user_id).at(device_id).ed25519;
+                    auto id_key   = pks.at(user_id).at(device_id).curve25519;
 
-                        if (rd.second.empty() || !rd.second.begin()->contains("key")) {
-                            nhlog::net()->warn("Skipping device {} as it has no key.", device_id);
+                    // Verify signature
+                    {
+                        auto signedKey = *rd.second.begin();
+                        std::string signature =
+                          signedKey["signatures"][user_id].value("ed25519:" + device_id, "");
+
+                        if (signature.empty() || !mtx::crypto::ed25519_verify_signature(
+                                                   sign_key, signedKey, signature)) {
+                            nhlog::net()->warn("Skipping device {} as its one time key "
+                                               "has an invalid signature.",
+                                               device_id);
                             continue;
                         }
-
-                        auto otk = rd.second.begin()->at("key").get<std::string>();
-
-                        auto sign_key = pks.at(user_id).at(device_id).ed25519;
-                        auto id_key   = pks.at(user_id).at(device_id).curve25519;
-
-                        // Verify signature
-                        {
-                            auto signedKey = *rd.second.begin();
-                            std::string signature =
-                              signedKey["signatures"][user_id].value("ed25519:" + device_id, "");
-
-                            if (signature.empty() || !mtx::crypto::ed25519_verify_signature(
-                                                       sign_key, signedKey, signature)) {
-                                nhlog::net()->warn("Skipping device {} as its one time key "
-                                                   "has an invalid signature.",
-                                                   device_id);
-                                continue;
-                            }
-                        }
-
-                        auto session = olm::client()->create_outbound_session(id_key, otk);
-
-                        messages[mtx::identifiers::parse<mtx::identifiers::User>(user_id)]
-                                [device_id] =
-                                  olm::client()
-                                    ->create_olm_encrypted_content(
-                                      session.get(), ev_json, UserId(user_id), sign_key, id_key)
-                                    .get<mtx::events::msg::OlmEncrypted>();
-
-                        sessionsToPersist.emplace_back(id_key, std::move(session));
                     }
-                    nhlog::net()->info("send_to_device: {}", user_id);
-                }
 
-                if (!sessionsToPersist.empty()) {
-                    try {
-                        nhlog::crypto()->debug("Updated (new) olm sessions: {}",
-                                               sessionsToPersist.size());
-                        cache::client()->saveOlmSessions(std::move(sessionsToPersist), currentTime);
-                    } catch (const lmdb::error &e) {
-                        nhlog::db()->critical("failed to save outbound olm session: {}", e.what());
-                    } catch (const mtx::crypto::olm_exception &e) {
-                        nhlog::crypto()->critical("failed to pickle outbound olm session: {}",
-                                                  e.what());
-                    }
-                }
+                    auto session = olm::client()->create_outbound_session(id_key, otk);
 
-                if (!messages.empty())
-                    http::client()->send_to_device<mtx::events::msg::OlmEncrypted>(
-                      http::client()->generate_txn_id(), messages, [](mtx::http::RequestErr err) {
-                          if (err) {
-                              nhlog::net()->warn("failed to send "
-                                                 "send_to_device "
-                                                 "message: {}",
-                                                 err->matrix_error.error);
-                          }
-                      });
-            });
+                    messages[mtx::identifiers::parse<mtx::identifiers::User>(user_id)][device_id] =
+                      olm::client()
+                        ->create_olm_encrypted_content(
+                          session.get(), *ev_json, UserId(user_id), sign_key, id_key)
+                        .get<mtx::events::msg::OlmEncrypted>();
+
+                    sessionsToPersist.emplace_back(id_key, std::move(session));
+                }
+                nhlog::net()->info("send_to_device: {}", user_id);
+            }
+
+            if (!sessionsToPersist.empty()) {
+                try {
+                    nhlog::crypto()->debug("Updated (new) olm sessions: {}",
+                                           sessionsToPersist.size());
+                    cache::client()->saveOlmSessions(std::move(sessionsToPersist), currentTime);
+                } catch (const lmdb::error &e) {
+                    nhlog::db()->critical("failed to save outbound olm session: {}", e.what());
+                } catch (const mtx::crypto::olm_exception &e) {
+                    nhlog::crypto()->critical("failed to pickle outbound olm session: {}",
+                                              e.what());
+                }
+            }
+
+            if (!messages.empty())
+                http::client()->send_to_device<mtx::events::msg::OlmEncrypted>(
+                  http::client()->generate_txn_id(), messages, [](mtx::http::RequestErr err) {
+                      if (err) {
+                          nhlog::net()->warn("failed to send "
+                                             "send_to_device "
+                                             "message: {}",
+                                             err->matrix_error.error);
+                      }
+                  });
         };
     };
 
     if (!claims.one_time_keys.empty())
-        http::client()->claim_keys(claims, BindPks(pks));
+        http::client()->claim_keys(claims, BindPks(std::move(pks)));
 
     if (!keysToQuery.empty()) {
         mtx::requests::QueryKeys req;
@@ -1566,95 +1556,90 @@ send_encrypted_to_device_messages(const std::map<std::string, std::vector<std::s
           req,
           [ev_json, BindPks, our_curve](const mtx::responses::QueryKeys &res,
                                         mtx::http::RequestErr err) {
-              utils::runOnGuiThread([ev_json, BindPks, our_curve, res, err] {
-                  if (err) {
-                      nhlog::net()->warn("failed to query device keys: {} {}",
-                                         err->matrix_error.error,
-                                         static_cast<int>(err->status_code));
-                      return;
-                  }
+              if (err) {
+                  nhlog::net()->warn("failed to query device keys: {} {}",
+                                     err->matrix_error.error,
+                                     static_cast<int>(err->status_code));
+                  return;
+              }
 
-                  nhlog::net()->info("queried keys");
+              nhlog::net()->info("queried keys");
 
-                  cache::client()->updateUserKeys(cache::nextBatchToken(), res);
+              cache::client()->updateUserKeys(cache::nextBatchToken(), res);
 
-                  mtx::requests::ClaimKeys claim_keys;
+              mtx::requests::ClaimKeys claim_keys;
 
-                  std::map<std::string, std::map<std::string, DevicePublicKeys>> deviceKeys;
+              std::map<std::string, std::map<std::string, DevicePublicKeys>> deviceKeys;
 
-                  for (const auto &user : res.device_keys) {
-                      for (const auto &dev : user.second) {
-                          const auto user_id   = ::UserId(dev.second.user_id);
-                          const auto device_id = DeviceId(dev.second.device_id);
+              for (const auto &user : res.device_keys) {
+                  for (const auto &dev : user.second) {
+                      const auto user_id   = ::UserId(dev.second.user_id);
+                      const auto device_id = DeviceId(dev.second.device_id);
 
-                          if (user_id.get() == http::client()->user_id().to_string() &&
-                              device_id.get() == http::client()->device_id())
-                              continue;
+                      if (user_id.get() == http::client()->user_id().to_string() &&
+                          device_id.get() == http::client()->device_id())
+                          continue;
 
-                          const auto device_keys = dev.second.keys;
-                          const auto curveKey    = "curve25519:" + device_id.get();
-                          const auto edKey       = "ed25519:" + device_id.get();
+                      const auto device_keys = dev.second.keys;
+                      const auto curveKey    = "curve25519:" + device_id.get();
+                      const auto edKey       = "ed25519:" + device_id.get();
 
-                          if ((device_keys.find(curveKey) == device_keys.end()) ||
-                              (device_keys.find(edKey) == device_keys.end())) {
-                              nhlog::net()->debug("ignoring malformed keys for device {}",
-                                                  device_id.get());
-                              continue;
-                          }
-
-                          DevicePublicKeys pks;
-                          pks.ed25519    = device_keys.at(edKey);
-                          pks.curve25519 = device_keys.at(curveKey);
-
-                          if (pks.curve25519 == our_curve) {
-                              nhlog::crypto()->warn("Skipping our own device, since sending "
-                                                    "ourselves olm messages makes no sense.");
-                              continue;
-                          }
-
-                          try {
-                              if (!mtx::crypto::verify_identity_signature(
-                                    dev.second, device_id, user_id)) {
-                                  nhlog::crypto()->warn("failed to verify identity keys: {}",
-                                                        nlohmann::json(dev.second).dump(2));
-                                  continue;
-                              }
-                          } catch (const nlohmann::json::exception &e) {
-                              nhlog::crypto()->warn("failed to parse device key json: {}",
-                                                    e.what());
-                              continue;
-                          } catch (const mtx::crypto::olm_exception &e) {
-                              nhlog::crypto()->warn("failed to verify device key json: {}",
-                                                    e.what());
-                              continue;
-                          }
-
-                          auto currentTime = QDateTime::currentSecsSinceEpoch();
-                          if (rateLimit.value(std::pair(user.first, device_id.get())) +
-                                60 * 60 * 10 <
-                              currentTime) {
-                              deviceKeys[user_id].emplace(device_id, pks);
-                              claim_keys.one_time_keys[user.first][device_id] =
-                                mtx::crypto::SIGNED_CURVE25519;
-
-                              rateLimit.insert(std::pair(user.first, device_id.get()), currentTime);
-                          } else {
-                              nhlog::crypto()->warn("Not creating new session with {}:{} "
-                                                    "because of rate limit",
-                                                    user.first,
-                                                    device_id.get());
-                              continue;
-                          }
-
-                          nhlog::net()->info("{}", device_id.get());
-                          nhlog::net()->info("  curve25519 {}", pks.curve25519);
-                          nhlog::net()->info("  ed25519 {}", pks.ed25519);
+                      if ((device_keys.find(curveKey) == device_keys.end()) ||
+                          (device_keys.find(edKey) == device_keys.end())) {
+                          nhlog::net()->debug("ignoring malformed keys for device {}",
+                                              device_id.get());
+                          continue;
                       }
-                  }
 
-                  if (!claim_keys.one_time_keys.empty())
-                      http::client()->claim_keys(claim_keys, BindPks(deviceKeys));
-              });
+                      DevicePublicKeys pks;
+                      pks.ed25519    = device_keys.at(edKey);
+                      pks.curve25519 = device_keys.at(curveKey);
+
+                      if (pks.curve25519 == our_curve) {
+                          nhlog::crypto()->warn("Skipping our own device, since sending "
+                                                "ourselves olm messages makes no sense.");
+                          continue;
+                      }
+
+                      try {
+                          if (!mtx::crypto::verify_identity_signature(
+                                dev.second, device_id, user_id)) {
+                              nhlog::crypto()->warn("failed to verify identity keys: {}",
+                                                    nlohmann::json(dev.second).dump(2));
+                              continue;
+                          }
+                      } catch (const nlohmann::json::exception &e) {
+                          nhlog::crypto()->warn("failed to parse device key json: {}", e.what());
+                          continue;
+                      } catch (const mtx::crypto::olm_exception &e) {
+                          nhlog::crypto()->warn("failed to verify device key json: {}", e.what());
+                          continue;
+                      }
+
+                      auto currentTime = QDateTime::currentSecsSinceEpoch();
+                      if (rateLimit.value(std::pair(user.first, device_id.get())) + 60 * 60 * 10 <
+                          currentTime) {
+                          deviceKeys[user_id].emplace(device_id, pks);
+                          claim_keys.one_time_keys[user.first][device_id] =
+                            mtx::crypto::SIGNED_CURVE25519;
+
+                          rateLimit.insert(std::pair(user.first, device_id.get()), currentTime);
+                      } else {
+                          nhlog::crypto()->warn("Not creating new session with {}:{} "
+                                                "because of rate limit",
+                                                user.first,
+                                                device_id.get());
+                          continue;
+                      }
+
+                      nhlog::net()->info("{}", device_id.get());
+                      nhlog::net()->info("  curve25519 {}", pks.curve25519);
+                      nhlog::net()->info("  ed25519 {}", pks.ed25519);
+                  }
+              }
+
+              if (!claim_keys.one_time_keys.empty())
+                  http::client()->claim_keys(claim_keys, BindPks(std::move(deviceKeys)));
           });
     }
 }
@@ -1741,22 +1726,20 @@ unlock_secrets(const std::string &key,
 {
     http::client()->secret_storage_key(
       key,
-      [secrets, page](mtx::secret_storage::AesHmacSha2KeyDescription keyDesc,
-                      mtx::http::RequestErr err) {
-          utils::runOnGuiThread([secrets, page, keyDesc, err] {
-              if (!page)
-                  return;
+      utils::onGuiThread(page,
+                         [secrets](ChatPage *page,
+                                   mtx::secret_storage::AesHmacSha2KeyDescription keyDesc,
+                                   mtx::http::RequestErr err) {
+                             if (err) {
+                                 nhlog::net()->error(
+                                   "Failed to download secret storage key for {}: {}",
+                                   fmt::join(std::views::keys(secrets), ", "),
+                                   *err);
+                                 return;
+                             }
 
-              if (err) {
-                  nhlog::net()->error("Failed to download secret storage key for {}: {}",
-                                      fmt::join(std::views::keys(secrets), ", "),
-                                      *err);
-                  return;
-              }
-
-              emit page->downloadedSecrets(keyDesc, secrets);
-          });
-      });
+                             emit page->downloadedSecrets(keyDesc, secrets);
+                         }));
 }
 }
 

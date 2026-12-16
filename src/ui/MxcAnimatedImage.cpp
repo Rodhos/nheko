@@ -74,10 +74,10 @@ MxcAnimatedImage::startDownload()
 
     const QString suffix = media_filename::safeCacheSuffix(mimeType);
 
-    const auto url              = mxcUrl.toStdString();
-    const auto name             = parsedMxc->server + u'/' + parsedMxc->mediaId;
-    const auto encryptionSuffix = media_files::encryptionCacheSuffix(
-      encryptionInfo ? &*encryptionInfo : nullptr);
+    const auto url  = mxcUrl.toStdString();
+    const auto name = parsedMxc->server + u'/' + parsedMxc->mediaId;
+    const auto encryptionSuffix =
+      media_files::encryptionCacheSuffix(encryptionInfo ? &*encryptionInfo : nullptr);
     QFileInfo filename(QStringLiteral("%1/media_cache/media/%2%3.%4")
                          .arg(QStandardPaths::writableLocation(QStandardPaths::CacheLocation),
                               QString::fromUtf8(name.toUtf8().toBase64(
@@ -122,39 +122,40 @@ MxcAnimatedImage::startDownload()
     };
 
     auto playData = [self, requestedEventId, mimeType](QByteArray data, QSize naturalSize) {
-        utils::runOnGuiThread(
-          [self, requestedEventId, mimeType, data = std::move(data), naturalSize] {
-              // The item is destroyed on the GUI thread, so this check cannot race.
-              if (!self || self->eventId_ != requestedEventId)
-                  return;
+        utils::onGuiThread(self,
+                           [requestedEventId, mimeType, data = std::move(data), naturalSize](
+                             MxcAnimatedImage *self) {
+                               if (self->eventId_ != requestedEventId)
+                                   return;
 
-              self->pendingMovieStart_ = false;
-              if (self->buffer.isOpen()) {
-                  self->movie.stop();
-                  self->movie.setDevice(nullptr);
-                  self->buffer.close();
-              }
-              self->setLoaded(false);
-              self->naturalSize_ = naturalSize;
+                               self->pendingMovieStart_ = false;
+                               if (self->buffer.isOpen()) {
+                                   self->movie.stop();
+                                   self->movie.setDevice(nullptr);
+                                   self->buffer.close();
+                               }
+                               self->setLoaded(false);
+                               self->naturalSize_ = naturalSize;
 
-              self->buffer.setData(data);
-              self->buffer.open(QIODevice::ReadOnly);
-              self->buffer.reset();
+                               self->buffer.setData(data);
+                               self->buffer.open(QIODevice::ReadOnly);
+                               self->buffer.reset();
 
-              self->movieStartTimer_.stop();
-              self->movieMimeType_     = mimeType;
-              self->pendingMovieStart_ = true;
-              // Wait for the item geometry before handing the buffer to QMovie. If it
-              // is still unlaid out, QMovie would decode the first frame at the
-              // natural resolution, which can be tens of MB for single-frame images.
-              QTimer::singleShot(0, self.data(), [self, requestedEventId] {
-                  if (self && self->eventId_ == requestedEventId)
-                      self->startMovie();
-              });
-              // Safety net: if the item never gets a size, start anyway rather than
-              // leaving the image invisible forever.
-              self->movieStartTimer_.start();
-          });
+                               self->movieStartTimer_.stop();
+                               self->movieMimeType_     = mimeType;
+                               self->pendingMovieStart_ = true;
+                               // Wait for the item geometry before handing the buffer to QMovie. If
+                               // it is still unlaid out, QMovie would decode the first frame at the
+                               // natural resolution, which can be tens of MB for single-frame
+                               // images.
+                               QTimer::singleShot(0, self, [self, requestedEventId] {
+                                   if (self && self->eventId_ == requestedEventId)
+                                       self->startMovie();
+                               });
+                               // Safety net: if the item never gets a size, start anyway rather
+                               // than leaving the image invisible forever.
+                               self->movieStartTimer_.start();
+                           })();
     };
 
     if (filename.isReadable()) {
@@ -171,57 +172,55 @@ MxcAnimatedImage::startDownload()
         }
     }
 
-    http::client()->download(url,
-                             [filename, url, decodeData, playData](const std::string &data,
-                                                                   const std::string &,
-                                                                   const std::string &,
-                                                                   mtx::http::RequestErr err) {
-                                 if (err) {
-                                     nhlog::net()->warn("failed to retrieve media {}: {} {}",
-                                                        url,
-                                                        err->matrix_error.error,
-                                                        static_cast<int>(err->status_code));
-                                     return;
-                                 }
+    http::client()->download(
+      url,
+      [filename, url, decodeData, playData](const std::string &data,
+                                            const std::string &,
+                                            const std::string &,
+                                            mtx::http::RequestErr err) {
+          if (err) {
+              nhlog::net()->warn("failed to retrieve media {}: {} {}",
+                                 url,
+                                 err->matrix_error.error,
+                                 static_cast<int>(err->status_code));
+              return;
+          }
 
-                                 try {
-                                     QByteArray raw(data.data(), static_cast<int>(data.size()));
-                                     QByteArray plain;
-                                     QSize naturalSize;
-                                     if (!decodeData(raw, plain, naturalSize)) {
-                                         QFile::remove(filename.filePath());
-                                         return;
-                                     }
+          try {
+              QByteArray raw(data.data(), static_cast<int>(data.size()));
+              QByteArray plain;
+              QSize naturalSize;
+              if (!decodeData(raw, plain, naturalSize)) {
+                  QFile::remove(filename.filePath());
+                  return;
+              }
 
-                                     QFile file(filename.filePath());
-                                     if (file.open(QIODevice::WriteOnly)) {
-                                         if (file.write(raw) != static_cast<qint64>(raw.size())) {
-                                             nhlog::net()->warn("Failed to write {}",
-                                                                filename.filePath().toStdString());
-                                             file.close();
-                                             QFile::remove(filename.filePath());
-                                         } else {
-                                             file.close();
-                                             if (!media_files::restrictFilePermissions(
-                                                   filename.filePath())) {
-                                                 nhlog::net()->warn(
-                                                   "Failed to restrict permissions on {}",
-                                                   filename.filePath().toStdString());
-                                                 QFile::remove(filename.filePath());
-                                             }
-                                         }
-                                     } else {
-                                         nhlog::net()->warn("Failed to write {}: {}",
-                                                            filename.filePath().toStdString(),
-                                                            file.errorString().toStdString());
-                                     }
+              QFile file(filename.filePath());
+              if (file.open(QIODevice::WriteOnly)) {
+                  if (file.write(raw) != static_cast<qint64>(raw.size())) {
+                      nhlog::net()->warn("Failed to write {}", filename.filePath().toStdString());
+                      file.close();
+                      QFile::remove(filename.filePath());
+                  } else {
+                      file.close();
+                      if (!media_files::restrictFilePermissions(filename.filePath())) {
+                          nhlog::net()->warn("Failed to restrict permissions on {}",
+                                             filename.filePath().toStdString());
+                          QFile::remove(filename.filePath());
+                      }
+                  }
+              } else {
+                  nhlog::net()->warn("Failed to write {}: {}",
+                                     filename.filePath().toStdString(),
+                                     file.errorString().toStdString());
+              }
 
-                                     playData(std::move(plain), naturalSize);
-                                 } catch (const std::exception &e) {
-                                     nhlog::net()->warn("Error while saving file to: {}", e.what());
-                                     QFile::remove(filename.filePath());
-                                 }
-                             });
+              playData(std::move(plain), naturalSize);
+          } catch (const std::exception &e) {
+              nhlog::net()->warn("Error while saving file to: {}", e.what());
+              QFile::remove(filename.filePath());
+          }
+      });
 }
 
 void
@@ -239,8 +238,7 @@ MxcAnimatedImage::startMovie(bool force)
 
     pendingMovieStart_ = false;
 
-    nhlog::ui()->info(
-      "Playing movie with size: {}, {}", buffer.bytesAvailable(), buffer.isOpen());
+    nhlog::ui()->info("Playing movie with size: {}, {}", buffer.bytesAvailable(), buffer.isOpen());
     movie.setFormat(movieMimeType_);
     movie.setDevice(&buffer);
 
@@ -251,16 +249,14 @@ MxcAnimatedImage::startMovie(bool force)
     const auto sourceSize = naturalSize_.isValid() ? naturalSize_ : movie.frameRect().size();
     if (sourceSize.isValid()) {
         if (width() >= 1. && height() >= 1.) {
-            movie.setScaledSize(
-              sourceSize.scaled(this->size().toSize(), Qt::KeepAspectRatio));
+            movie.setScaledSize(sourceSize.scaled(this->size().toSize(), Qt::KeepAspectRatio));
         } else {
             // Bound the decoded frame when falling back without layout geometry.
             static constexpr QSize maxFallbackSize(1920, 1080);
-            const auto targetSize =
-              (sourceSize.width() > maxFallbackSize.width() ||
-               sourceSize.height() > maxFallbackSize.height())
-                ? sourceSize.scaled(maxFallbackSize, Qt::KeepAspectRatio)
-                : sourceSize;
+            const auto targetSize = (sourceSize.width() > maxFallbackSize.width() ||
+                                     sourceSize.height() > maxFallbackSize.height())
+                                      ? sourceSize.scaled(maxFallbackSize, Qt::KeepAspectRatio)
+                                      : sourceSize;
             movie.setScaledSize(targetSize);
         }
     }
@@ -314,8 +310,8 @@ MxcAnimatedImage::geometryChange(const QRectF &newGeometry, const QRectF &oldGeo
     if (newGeometry.size() != oldGeometry.size()) {
         const auto sourceSize = naturalSize_.isValid() ? naturalSize_ : movie.frameRect().size();
         if (height() != 0 && width() != 0 && sourceSize.isValid()) {
-            movie.setScaledSize(sourceSize.scaled(newGeometry.size().toSize(),
-                                                  Qt::KeepAspectRatio));
+            movie.setScaledSize(
+              sourceSize.scaled(newGeometry.size().toSize(), Qt::KeepAspectRatio));
             imageDirty = true;
             update();
         }

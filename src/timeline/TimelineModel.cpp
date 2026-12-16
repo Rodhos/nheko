@@ -57,9 +57,8 @@ namespace {
 QString
 encryptionQuery(const std::optional<mtx::crypto::EncryptedFile> &info, const QString &mediaUrl)
 {
-    if (!info || !media_url::isValidMxcUri(mediaUrl) || info->v != "v2" ||
-        info->key.kty != "oct" || info->key.alg != "A256CTR" ||
-        QString::fromStdString(info->url) != mediaUrl)
+    if (!info || !media_url::isValidMxcUri(mediaUrl) || info->v != "v2" || info->key.kty != "oct" ||
+        info->key.alg != "A256CTR" || QString::fromStdString(info->url) != mediaUrl)
         return {};
 
     const auto hash = info->hashes.find("sha256");
@@ -78,26 +77,25 @@ encryptionQuery(const std::optional<mtx::crypto::EncryptedFile> &info, const QSt
 QString
 rewriteMxcImageSources(QString text, const QString &query)
 {
-    auto replace = [&query](QString input,
-                            const QRegularExpression &pattern,
-                            const QString &quote) {
-        QString output;
-        qsizetype last = 0;
-        auto matches   = pattern.globalMatch(input);
-        while (matches.hasNext()) {
-            const auto match = matches.next();
-            output += QStringView(input).mid(last, match.capturedStart() - last).toString();
+    auto replace =
+      [&query](QString input, const QRegularExpression &pattern, const QString &quote) {
+          QString output;
+          qsizetype last = 0;
+          auto matches   = pattern.globalMatch(input);
+          while (matches.hasNext()) {
+              const auto match = matches.next();
+              output += QStringView(input).mid(last, match.capturedStart() - last).toString();
 
-            const auto imageUrl =
-              media_url::toImageUrl(QStringLiteral("mxc://") + match.captured(1), query);
-            // Drop invalid mxc sources instead of leaving them for Qt's rich-text parser.
-            if (!imageUrl.isEmpty())
-                output += QStringLiteral("src=") + quote + imageUrl.toHtmlEscaped() + quote;
-            last = match.capturedEnd();
-        }
-        output += QStringView(input).mid(last).toString();
-        return output;
-    };
+              const auto imageUrl =
+                media_url::toImageUrl(QStringLiteral("mxc://") + match.captured(1), query);
+              // Drop invalid mxc sources instead of leaving them for Qt's rich-text parser.
+              if (!imageUrl.isEmpty())
+                  output += QStringLiteral("src=") + quote + imageUrl.toHtmlEscaped() + quote;
+              last = match.capturedEnd();
+          }
+          output += QStringView(input).mid(last).toString();
+          return output;
+      };
 
     static const QRegularExpression doubleQuoted(QStringLiteral("src=\"mxc://([^\"]*)\""));
     static const QRegularExpression singleQuoted(QStringLiteral("src='mxc://([^']*)'"));
@@ -874,13 +872,13 @@ TimelineModel::data(const mtx::events::collections::TimelineEvents &event, int r
     case ThumbnailUrl:
         return QVariant(media_url::sanitizeMxcUri(QString::fromStdString(thumbnail_url(event))));
     case FileEncryption:
-        return QVariant(encryptionQuery(
-          mtx::accessors::file(event),
-          media_url::sanitizeMxcUri(QString::fromStdString(url(event)))));
+        return QVariant(
+          encryptionQuery(mtx::accessors::file(event),
+                          media_url::sanitizeMxcUri(QString::fromStdString(url(event)))));
     case ThumbnailEncryption:
-        return QVariant(encryptionQuery(
-          mtx::accessors::thumbnail_file(event),
-          media_url::sanitizeMxcUri(QString::fromStdString(thumbnail_url(event)))));
+        return QVariant(
+          encryptionQuery(mtx::accessors::thumbnail_file(event),
+                          media_url::sanitizeMxcUri(QString::fromStdString(thumbnail_url(event)))));
     case Duration:
         return QVariant(static_cast<qulonglong>(duration(event)));
     case Blurhash:
@@ -1503,10 +1501,10 @@ TimelineModel::readEvent(const std::string &id)
           if (err) {
               nhlog::net()->warn("failed to read_event ({}, {})", roomId, newId);
 
-              utils::runOnGuiThread([self, newId, oldId] {
-                  if (self && self->currentReadId.toStdString() == newId)
+              utils::onGuiThread(self, [newId, oldId](TimelineModel *self) {
+                  if (self->currentReadId.toStdString() == newId)
                       self->currentReadId = oldId;
-              });
+              })();
           }
       },
       !UserSettings::instance()->readReceipts());
@@ -1691,27 +1689,22 @@ TimelineModel::redactEvent(const QString &id, const QString &reason)
           id.toStdString(),
           [self = QPointer<TimelineModel>(this), id, reason](const mtx::responses::EventId &,
                                                              mtx::http::RequestErr err) {
-              utils::runOnGuiThread([self, id, reason, err] {
+              utils::onGuiThread(self, [id, reason, err](TimelineModel *self) {
                   if (err) {
                       if (err->status_code == 429 && err->matrix_error.retry_after.count() != 0) {
                           QTimer::singleShot(err->matrix_error.retry_after * 2,
-                                             self.data(),
-                                             [self, id, reason] {
-                                                 if (self)
-                                                     self->redactEvent(id, reason);
-                                             });
+                                             self,
+                                             [self, id, reason] { self->redactEvent(id, reason); });
                           return;
                       }
-                      if (self)
-                          emit self->redactionFailed(
-                            tr("Message redaction failed: %1")
-                              .arg(QString::fromStdString(err->matrix_error.error)));
+                      emit self->redactionFailed(
+                        tr("Message redaction failed: %1")
+                          .arg(QString::fromStdString(err->matrix_error.error)));
                       return;
                   }
 
-                  if (self)
-                      emit self->dataAtIdChanged(id);
-              });
+                  emit self->dataAtIdChanged(id);
+              })();
           },
           reason.toStdString());
 
@@ -1723,18 +1716,16 @@ TimelineModel::redactEvent(const QString &id, const QString &reason)
               id_,
               [self = QPointer<TimelineModel>(this), id](const mtx::responses::EventId &,
                                                          mtx::http::RequestErr err) {
-                  utils::runOnGuiThread([self, id, err] {
+                  utils::onGuiThread(self, [id, err](TimelineModel *self) {
                       if (err) {
-                          if (self)
-                              emit self->redactionFailed(
-                                tr("Message redaction failed: %1")
-                                  .arg(QString::fromStdString(err->matrix_error.error)));
+                          emit self->redactionFailed(
+                            tr("Message redaction failed: %1")
+                              .arg(QString::fromStdString(err->matrix_error.error)));
                           return;
                       }
 
-                      if (self)
-                          emit self->dataAtIdChanged(id);
-                  });
+                      emit self->dataAtIdChanged(id);
+                  })();
               },
               reason.toStdString());
         }
@@ -1787,8 +1778,8 @@ TimelineModel::adjacentImageEventId(const QString &eventId, int direction) const
             continue;
 
         // Resolve edits to the original event id, like the EventId role does.
-        return QString::fromStdString(mtx::accessors::relations(*event).replaces().value_or(
-          mtx::accessors::event_id(*event)));
+        return QString::fromStdString(
+          mtx::accessors::relations(*event).replaces().value_or(mtx::accessors::event_id(*event)));
     }
 
     return {};
@@ -2271,9 +2262,8 @@ TimelineModel::copyMedia(const QString &eventId) const
 
               // Qt uses COM for clipboard management on windows and our HTTP threads do not
               // initialize it, so run in the event loop
-              utils::runOnGuiThread([clipContents] {
-                  QGuiApplication::clipboard()->setMimeData(clipContents);
-              });
+              utils::runOnGuiThread(
+                [clipContents] { QGuiApplication::clipboard()->setMimeData(clipContents); });
 
               return;
           } catch (const std::exception &e) {
@@ -2327,12 +2317,12 @@ TimelineModel::cacheMedia(const QString &eventId,
         return;
     }
 
-    const auto url              = mxcUrl.toStdString();
-    const auto name             = parsedMxc->server + u'/' + parsedMxc->mediaId;
-    const auto encoded          = QString::fromUtf8(
+    const auto url     = mxcUrl.toStdString();
+    const auto name    = parsedMxc->server + u'/' + parsedMxc->mediaId;
+    const auto encoded = QString::fromUtf8(
       name.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
-    const auto encryptionSuffix = media_files::encryptionCacheSuffix(
-      encryptionInfo ? &*encryptionInfo : nullptr);
+    const auto encryptionSuffix =
+      media_files::encryptionCacheSuffix(encryptionInfo ? &*encryptionInfo : nullptr);
     const QString cacheDir =
       QStringLiteral("%1/media_cache/encrypted")
         .arg(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
@@ -2384,8 +2374,8 @@ TimelineModel::cacheMedia(const QString &eventId,
             QByteArray plain = raw;
             if (encryptionInfo) {
                 std::string temp(raw.constData(), raw.size());
-                temp = mtx::crypto::to_string(
-                  mtx::crypto::decrypt_file(temp, encryptionInfo.value()));
+                temp =
+                  mtx::crypto::to_string(mtx::crypto::decrypt_file(temp, encryptionInfo.value()));
                 plain = QByteArray(temp.data(), static_cast<int>(temp.size()));
             }
             if (!media_files::writePrivateFile(path, plain))
@@ -2402,19 +2392,17 @@ TimelineModel::cacheMedia(const QString &eventId,
     const QFileInfo cacheInfo(cachePath);
     if (cacheInfo.exists() && cacheInfo.isFile() && !cacheInfo.isSymLink() &&
         cacheInfo.isReadable()) {
-        QThreadPool::globalInstance()->start(
-          [cachePath, tempPath, decryptAndWriteTemp, deliver] {
-              QFile file(cachePath);
-              if (!file.open(QIODevice::ReadOnly)) {
-                  nhlog::net()->warn("Failed to read cached media {}",
-                                     cachePath.toStdString());
-                  return;
-              }
-              const QByteArray raw = file.readAll();
-              file.close();
-              if (decryptAndWriteTemp(raw, tempPath))
-                  deliver(tempPath);
-          });
+        QThreadPool::globalInstance()->start([cachePath, tempPath, decryptAndWriteTemp, deliver] {
+            QFile file(cachePath);
+            if (!file.open(QIODevice::ReadOnly)) {
+                nhlog::net()->warn("Failed to read cached media {}", cachePath.toStdString());
+                return;
+            }
+            const QByteArray raw = file.readAll();
+            file.close();
+            if (decryptAndWriteTemp(raw, tempPath))
+                deliver(tempPath);
+        });
         return;
     }
 
@@ -2436,9 +2424,7 @@ TimelineModel::cacheMedia(const QString &eventId,
           if (media_files::writePrivateFile(cachePath, raw))
               utils::markFileAsFromWeb(cachePath);
           else
-              nhlog::net()->warn("Failed to cache media {} at {}",
-                                 url,
-                                 cachePath.toStdString());
+              nhlog::net()->warn("Failed to cache media {} at {}", url, cachePath.toStdString());
 
           if (decryptAndWriteTemp(raw, tempPath))
               deliver(tempPath);
@@ -3508,15 +3494,13 @@ TimelineModel::resetState()
       room_id_.toStdString(),
       [self = QPointer<TimelineModel>(this)](const mtx::responses::StateEvents &events_,
                                              mtx::http::RequestErr e) {
-          utils::runOnGuiThread([self, events_, e] {
-              if (e) {
-                  nhlog::net()->error("Failed to retrieve current room state: {}", *e);
-                  return;
-              }
+          if (e) {
+              nhlog::net()->error("Failed to retrieve current room state: {}", *e);
+              return;
+          }
 
-              if (self)
-                  emit self->newState(events_);
-          });
+          utils::onGuiThread(self,
+                             [events_](TimelineModel *self) { emit self->newState(events_); });
       });
 }
 

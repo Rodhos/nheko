@@ -1216,7 +1216,7 @@ limitDecodedSize(QImageReader &reader, const QSize &maxSize)
     const QSize effectiveMaxSize(maxSize.width() > 0 ? maxSize.width() : originalSize.width(),
                                  maxSize.height() > 0 ? maxSize.height() : originalSize.height());
 
-    const auto scaled     = originalSize.scaled(effectiveMaxSize, Qt::KeepAspectRatio);
+    const auto scaled = originalSize.scaled(effectiveMaxSize, Qt::KeepAspectRatio);
     const QSize scaledSize(qMax(1, scaled.width()), qMax(1, scaled.height()));
     if (scaledSize.width() < originalSize.width() || scaledSize.height() < originalSize.height())
         reader.setScaledSize(scaledSize);
@@ -2174,7 +2174,7 @@ utils::secureSettingsPermissions(QSettings *settings)
 }
 
 void
-utils::runOnGuiThread(std::function<void()> f)
+utils::detail::runOnGuiThreadImpl(std::function<void()> f)
 {
     auto *app = QCoreApplication::instance();
     if (!app || QThread::currentThread() == app->thread()) {
@@ -2185,4 +2185,10 @@ utils::runOnGuiThread(std::function<void()> f)
     // The application object outlives all other QObjects, so posting to it
     // stays safe even if the original receiver is destroyed in the meantime.
     QMetaObject::invokeMethod(app, std::move(f), Qt::QueuedConnection);
+}
+
+void
+utils::runOnGuiThread(std::function<void()> f)
+{
+    detail::runOnGuiThreadImpl(std::move(f));
 }
