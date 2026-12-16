@@ -152,9 +152,7 @@ createStandardDirectory(QStandardPaths::StandardLocation path)
     if (!QDir().mkpath(dir)) {
         throw std::runtime_error(("Unable to create state directory:" + dir).toStdString().c_str());
     }
-    if (!QFile::setPermissions(dir,
-                               QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                                 QFileDevice::ExeOwner))
+    if (!media_files::ensurePrivateDirectory(dir))
         qWarning() << "Failed to restrict permissions on state directory" << dir;
 }
 

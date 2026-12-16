@@ -40,6 +40,7 @@
 #include "EventAccessors.h"
 #include "Logging.h"
 #include "MatrixClient.h"
+#include "MediaFileUtils.h"
 #include "UserSettingsPage.h"
 #include "Utils.h"
 #include "encryption/Olm.h"
@@ -451,8 +452,7 @@ cacheDirectoryName(const QString &userid, const QString &profile)
 static void
 secureCacheDirectory(const QString &path)
 {
-    if (!QFile::setPermissions(
-          path, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+    if (!media_files::ensurePrivateDirectory(path))
         nhlog::db()->warn("Failed to restrict permissions on state directory {}",
                           path.toStdString());
 }
@@ -462,8 +462,7 @@ secureCacheFiles(const QString &path)
 {
     for (const auto &fileName : {QStringLiteral("data.mdb"), QStringLiteral("lock.mdb")}) {
         const auto filePath = QDir(path).filePath(fileName);
-        if (QFile::exists(filePath) &&
-            !QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        if (QFile::exists(filePath) && !media_files::restrictFilePermissions(filePath))
             nhlog::db()->warn("Failed to restrict permissions on database file {}",
                               filePath.toStdString());
     }

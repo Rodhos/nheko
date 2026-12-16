@@ -14,6 +14,7 @@
 #include <QtGlobal>
 
 #include <mtx/common.hpp>
+#include <mtxclient/crypto/utils.hpp>
 
 namespace media_files {
 QString
@@ -31,15 +32,31 @@ privateTempDirectory()
     }
 
     static const bool permissionsSet = [] {
-        const bool ok = QFile::setPermissions(dir.path(),
-                                              QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                                                QFileDevice::ExeOwner);
+        const bool ok = QFile::setPermissions(
+          dir.path(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
         if (!ok)
             qWarning() << "Failed to set permissions on media temp directory" << dir.path();
         return ok;
     }();
     Q_UNUSED(permissionsSet);
     return dir.path();
+}
+
+QString
+mediaCacheDirectory(const QString &cacheLocation, const QString &subdirectory)
+{
+    auto path = QDir(cacheLocation).filePath(QStringLiteral("media_cache"));
+    if (!subdirectory.isEmpty())
+        path = QDir(path).filePath(subdirectory);
+    return path;
+}
+
+QString
+mxcCacheKey(const QString &server, const QString &mediaId)
+{
+    const auto name = server + u'/' + mediaId;
+    return QString::fromUtf8(
+      name.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
 }
 
 bool
@@ -49,9 +66,8 @@ ensurePrivateDirectory(const QString &path)
         qWarning() << "Failed to create directory" << path;
         return false;
     }
-    if (!QFile::setPermissions(path,
-                               QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                                 QFileDevice::ExeOwner)) {
+    if (!QFile::setPermissions(
+          path, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)) {
         qWarning() << "Failed to set permissions on directory" << path;
         return false;
     }
@@ -93,11 +109,65 @@ writePrivateFile(const QString &path, const QByteArray &data)
     return true;
 }
 
+std::optional<QByteArray>
+readPrivateFile(const QString &path)
+{
+    const QFileInfo info(path);
+    if (!info.exists() || !info.isFile() || info.isSymLink())
+        return std::nullopt;
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+
+    return file.readAll();
+}
+
+namespace {
+std::optional<QByteArray>
+decryptMediaImpl(const std::string &data, const mtx::crypto::EncryptedFile *encryptionInfo)
+{
+    if (!encryptionInfo)
+        return QByteArray(data.data(), static_cast<qsizetype>(data.size()));
+
+    try {
+        const auto plain = mtx::crypto::to_string(mtx::crypto::decrypt_file(data, *encryptionInfo));
+        return QByteArray(plain.data(), static_cast<qsizetype>(plain.size()));
+    } catch (const std::exception &e) {
+        qWarning() << "Failed to decrypt media:" << e.what();
+        return std::nullopt;
+    }
+}
+}
+
+std::optional<QByteArray>
+decryptMedia(const QByteArray &data, const mtx::crypto::EncryptedFile *encryptionInfo)
+{
+    if (!encryptionInfo)
+        return data;
+    return decryptMediaImpl(std::string(data.constData(), static_cast<size_t>(data.size())),
+                            encryptionInfo);
+}
+
+std::optional<QByteArray>
+decryptMedia(const std::string &data, const mtx::crypto::EncryptedFile *encryptionInfo)
+{
+    return decryptMediaImpl(data, encryptionInfo);
+}
+
+std::optional<QByteArray>
+readMediaCacheFile(const QString &path, const mtx::crypto::EncryptedFile *encryptionInfo)
+{
+    auto data = readPrivateFile(path);
+    if (!data || !encryptionInfo)
+        return data;
+    return decryptMedia(*data, encryptionInfo);
+}
+
 void
 cleanupLegacyMediaCache(const QString &cacheLocation)
 {
-    const QString mediaDir = QDir(cacheLocation).filePath(QStringLiteral("media_cache"));
-    const QDir dir(mediaDir);
+    const QDir dir(mediaCacheDirectory(cacheLocation));
     if (!dir.exists())
         return;
 

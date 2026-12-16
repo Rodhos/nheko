@@ -9,9 +9,11 @@
 #include <mtx/common.hpp>
 #include <mtxclient/crypto/client.hpp>
 
+#include <QBuffer>
 #include <QByteArray>
 #include <QCache>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QPainter>
 #include <QStandardPaths>
@@ -89,8 +91,8 @@ MxcImageProvider::MxcImageProvider()
     connect(timer, &QTimer::timeout, this, [] {
         QThreadPool::globalInstance()->start([] {
             nhlog::net()->debug("Running media purge");
-            QDir dir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
-                       "/media_cache",
+            QDir dir(media_files::mediaCacheDirectory(
+                       QStandardPaths::writableLocation(QStandardPaths::CacheLocation)),
                      "",
                      QDir::SortFlags(QDir::Name | QDir::IgnoreCase),
                      QDir::Filter::Writable | QDir::Filter::NoDotAndDotDot | QDir::Filter::Files |
@@ -156,8 +158,8 @@ MxcImageProvider::requestImageResponse(const QString &id, const QSize &requested
             if (value.isEmpty())
                 crop = false;
         } else if (key == QLatin1String("radius")) {
-            bool ok       = false;
-            const auto r  = value.toDouble(&ok);
+            bool ok      = false;
+            const auto r = value.toDouble(&ok);
             if (ok && std::isfinite(r) && r >= 0)
                 radius = r;
         } else if (key == QLatin1String("height")) {
@@ -180,11 +182,8 @@ MxcImageProvider::requestImageResponse(const QString &id, const QSize &requested
     if (size.width() < 0 || size.height() < 0)
         nhlog::ui()->trace("No source size for image {}", id.toStdString());
 
-    return new MxcImageResponse(id_.mid(QStringLiteral("mxc://").size()),
-                                crop,
-                                radius,
-                                size,
-                                std::move(encryptionInfo));
+    return new MxcImageResponse(
+      id_.mid(QStringLiteral("mxc://").size()), crop, radius, size, std::move(encryptionInfo));
 }
 
 void
@@ -293,8 +292,7 @@ MxcImageProvider::download(const QString &id,
 
     const auto parsedId = media_url::parseMxcUri(QStringLiteral("mxc://") + id);
     if (!parsedId) {
-        nhlog::net()->warn("Refusing to download image with invalid mxc ID '{}'",
-                           id.toStdString());
+        nhlog::net()->warn("Refusing to download image with invalid mxc ID '{}'", id.toStdString());
         then(id, QSize{}, QImage{}, QString{});
         return;
     }
@@ -313,21 +311,22 @@ MxcImageProvider::download(const QString &id,
                        radius,
                        encryptionInfo.has_value());
 
+    const auto cacheKey = media_files::mxcCacheKey(parsedId->server, parsedId->mediaId);
+    const auto cacheDir = media_files::mediaCacheDirectory(
+      QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+
     if (allowThumbnail && requestedSize.width() > 0 && requestedSize.height() > 0 &&
         !encryptionInfo
         // Protect against synapse not following the spec:
         // https://github.com/matrix-org/synapse/issues/5302
         && requestedSize.height() <= 600 && requestedSize.width() <= 800) {
         QString fileName = QStringLiteral("%1_%2x%3_%4_radius%5")
-                             .arg(QString::fromUtf8(id.toUtf8().toBase64(
-                               QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)))
+                             .arg(cacheKey)
                              .arg(requestedSize.width())
                              .arg(requestedSize.height())
                              .arg(crop ? "crop" : "scale")
                              .arg(radius);
-        QFileInfo fileInfo(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
-                             "/media_cache",
-                           fileName);
+        QFileInfo fileInfo(cacheDir, fileName);
         if (!media_files::ensurePrivateDirectory(fileInfo.absolutePath())) {
             nhlog::net()->warn("Failed to prepare private media cache directory {}",
                                fileInfo.absolutePath().toStdString());
@@ -336,14 +335,15 @@ MxcImageProvider::download(const QString &id,
         }
 
         if (fileInfo.exists()) {
-            QImage image = utils::readImageFromFile(fileInfo.absoluteFilePath());
+            const auto cached = media_files::readPrivateFile(fileInfo.absoluteFilePath());
+            QImage image      = cached ? utils::readImage(*cached) : QImage{};
             if (!image.isNull()) {
                 possiblyUpdateAccessTime(fileInfo);
 
-                image = image.scaled(requestedSize,
-                                     cropLocally ? Qt::KeepAspectRatioByExpanding
-                                                 : Qt::KeepAspectRatio,
-                                     Qt::SmoothTransformation);
+                image =
+                  image.scaled(requestedSize,
+                               cropLocally ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio,
+                               Qt::SmoothTransformation);
                 if (cropLocally) {
                     image = image.copy((image.width() - requestedSize.width()) / 2,
                                        (image.height() - requestedSize.height()) / 2,
@@ -360,15 +360,16 @@ MxcImageProvider::download(const QString &id,
                     return;
                 }
             }
+            QFile::remove(fileInfo.absoluteFilePath());
         }
 
         mtx::http::ThumbOpts opts;
         opts.mxc_url = ("mxc://" + encodeMxcComponent(parsedId->server) + "/" +
                         encodeMxcComponent(parsedId->mediaId))
                          .toStdString();
-        opts.width  = static_cast<uint16_t>(requestedSize.width());
-        opts.height = static_cast<uint16_t>(requestedSize.height());
-        opts.method = crop ? "crop" : "scale";
+        opts.width   = static_cast<uint16_t>(requestedSize.width());
+        opts.height  = static_cast<uint16_t>(requestedSize.height());
+        opts.method  = crop ? "crop" : "scale";
         http::client()->get_thumbnail(
           opts,
           [fileInfo, requestedSize, radius, then, id, crop, cropLocally](
@@ -409,21 +410,23 @@ MxcImageProvider::download(const QString &id,
                       }
                   }
                   image.setText(QStringLiteral("mxc url"), "mxc://" + id);
-                  if (image.save(fileInfo.absoluteFilePath(), "png")) {
-                      if (!media_files::restrictFilePermissions(fileInfo.absoluteFilePath())) {
-                          nhlog::net()->warn("Failed to restrict permissions on {}",
-                                             fileInfo.absoluteFilePath().toStdString());
-                          QFile::remove(fileInfo.absoluteFilePath());
-                      } else {
-                          utils::markFileAsFromWeb(fileInfo.absoluteFilePath());
-                          nhlog::ui()->debug("Wrote: {}",
-                                             fileInfo.absoluteFilePath().toStdString());
-                      }
-                  } else
-                      nhlog::ui()->debug("Failed to write: {}",
-                                         fileInfo.absoluteFilePath().toStdString());
 
-                  then(id, requestedSize, image, fileInfo.absoluteFilePath());
+                  QString cachePath;
+                  QByteArray png;
+                  QBuffer pngBuffer(&png);
+                  if (!image.isNull() && pngBuffer.open(QIODevice::WriteOnly) &&
+                      image.save(&pngBuffer, "PNG") &&
+                      media_files::writePrivateFile(fileInfo.absoluteFilePath(), png)) {
+                      utils::markFileAsFromWeb(fileInfo.absoluteFilePath());
+                      cachePath = fileInfo.absoluteFilePath();
+                      nhlog::ui()->debug("Wrote: {}", fileInfo.absoluteFilePath().toStdString());
+                  } else {
+                      QFile::remove(fileInfo.absoluteFilePath());
+                      nhlog::ui()->debug("Failed to write thumbnail: {}",
+                                         fileInfo.absoluteFilePath().toStdString());
+                  }
+
+                  then(id, requestedSize, image, cachePath);
               } catch (const std::exception &e) {
                   nhlog::net()->error(
                     "Exception while processing thumbnail {}: {}", id.toStdString(), e.what());
@@ -435,65 +438,35 @@ MxcImageProvider::download(const QString &id,
     } else {
         try {
             QString fileName = QStringLiteral("%1_radius%2%3")
-                                 .arg(QString::fromUtf8(id.toUtf8().toBase64(
-                                   QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)))
+                                 .arg(cacheKey)
                                  .arg(radius)
                                  .arg(media_files::encryptionCacheSuffix(
                                    encryptionInfo ? &*encryptionInfo : nullptr));
 
-            QFileInfo fileInfo(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
-                                 "/media_cache",
-                               fileName);
+            QFileInfo fileInfo(cacheDir, fileName);
             if (!media_files::ensurePrivateDirectory(fileInfo.absolutePath())) {
                 nhlog::net()->warn("Failed to prepare private media cache directory {}",
                                    fileInfo.absolutePath().toStdString());
                 then(id, QSize{}, QImage{}, QString{});
                 return;
             }
-            QFile f(fileInfo.absoluteFilePath());
 
-            if (fileInfo.exists() && f.open(QIODevice::ReadOnly)) {
-                if (encryptionInfo) {
-                    QImage image;
-                    try {
-                        QByteArray fileData = f.readAll();
-                        auto tempData       = mtx::crypto::to_string(mtx::crypto::decrypt_file(
-                          fileData.toStdString(), encryptionInfo.value()));
-                        auto data           = QByteArray(tempData.data(), (int)tempData.size());
-                        image               = utils::readImage(data, requestedSize);
-                        image               = scaleToRequestedSize(std::move(image), requestedSize);
-                    } catch (const std::exception &e) {
-                        nhlog::net()->warn(
-                          "Failed to decrypt cached image {}: {}", id.toStdString(), e.what());
+            if (fileInfo.exists()) {
+                const auto cached = media_files::readMediaCacheFile(
+                  fileInfo.absoluteFilePath(), encryptionInfo ? &*encryptionInfo : nullptr);
+                QImage image = cached ? utils::readImage(*cached, requestedSize) : QImage{};
+                image        = scaleToRequestedSize(std::move(image), requestedSize);
+                if (!image.isNull()) {
+                    image.setText(QStringLiteral("mxc url"), "mxc://" + id);
+                    possiblyUpdateAccessTime(fileInfo);
+                    if (radius != 0) {
+                        image = clipRadius(std::move(image), radius);
                     }
 
-                    if (!image.isNull()) {
-                        image.setText(QStringLiteral("mxc url"), "mxc://" + id);
-                        possiblyUpdateAccessTime(fileInfo);
-                        if (radius != 0) {
-                            image = clipRadius(std::move(image), radius);
-                        }
-
-                        then(id, requestedSize, image, fileInfo.absoluteFilePath());
-                        return;
-                    }
-
-                    f.close();
-                    QFile::remove(fileInfo.absoluteFilePath());
-                } else {
-                    QImage image =
-                      utils::readImageFromFile(fileInfo.absoluteFilePath(), requestedSize);
-                    image = scaleToRequestedSize(std::move(image), requestedSize);
-                    if (!image.isNull()) {
-                        possiblyUpdateAccessTime(fileInfo);
-                        if (radius != 0) {
-                            image = clipRadius(std::move(image), radius);
-                        }
-
-                        then(id, requestedSize, image, fileInfo.absoluteFilePath());
-                        return;
-                    }
+                    then(id, requestedSize, image, fileInfo.absoluteFilePath());
+                    return;
                 }
+                QFile::remove(fileInfo.absoluteFilePath());
             }
 
             http::client()->download(
@@ -510,79 +483,19 @@ MxcImageProvider::download(const QString &id,
                   }
 
                   try {
-                      if (encryptionInfo) {
-                          auto tempData = mtx::crypto::to_string(
-                            mtx::crypto::decrypt_file(res, encryptionInfo.value()));
-                          auto data    = QByteArray(tempData.data(), (int)tempData.size());
-                          QImage image = utils::readImage(data, requestedSize);
-                          image        = scaleToRequestedSize(std::move(image), requestedSize);
-                          if (radius != 0) {
-                              image = clipRadius(std::move(image), radius);
-                          }
-
-                          image.setText(QStringLiteral("original filename"),
-                                        QString::fromStdString(originalFilename));
-                          image.setText(QStringLiteral("mxc url"), "mxc://" + id);
-
-                          QString cachePath;
-                          QFile f(fileInfo.absoluteFilePath());
-                          if (f.open(QIODevice::Truncate | QIODevice::WriteOnly)) {
-                              if (f.write(res.data(), res.size()) ==
-                                  static_cast<qint64>(res.size())) {
-                                  f.close();
-                                  if (!media_files::restrictFilePermissions(
-                                        fileInfo.absoluteFilePath())) {
-                                      nhlog::net()->warn("Failed to restrict permissions on {}",
-                                                         fileInfo.absoluteFilePath().toStdString());
-                                      QFile::remove(fileInfo.absoluteFilePath());
-                                  } else {
-                                      utils::markFileAsFromWeb(fileInfo.absoluteFilePath());
-                                      cachePath = fileInfo.absoluteFilePath();
-                                  }
-                              } else {
-                                  nhlog::net()->warn("Failed to write {}",
-                                                     fileInfo.absoluteFilePath().toStdString());
-                                  f.close();
-                                  QFile::remove(fileInfo.absoluteFilePath());
-                              }
-                          } else {
-                              nhlog::net()->warn("Failed to write {}: {}",
-                                                 fileInfo.absoluteFilePath().toStdString(),
-                                                 f.errorString().toStdString());
-                          }
-
-                          then(id, requestedSize, image, cachePath);
-                          return;
-                      }
-
-                      QFile f(fileInfo.absoluteFilePath());
-                      if (!f.open(QIODevice::Truncate | QIODevice::WriteOnly)) {
-                          nhlog::net()->error("Failed to write {}: {}",
-                                              id.toStdString(),
-                                              f.errorString().toStdString());
-                          then(id, QSize(), {}, QLatin1String(""));
-                          return;
-                      }
-                      if (f.write(res.data(), res.size()) != static_cast<qint64>(res.size())) {
-                          nhlog::net()->error("Failed to write {}", id.toStdString());
-                          f.close();
+                      const QByteArray raw(res.data(), static_cast<qsizetype>(res.size()));
+                      const auto plain =
+                        media_files::decryptMedia(raw, encryptionInfo ? &*encryptionInfo : nullptr);
+                      if (!plain) {
+                          nhlog::net()->error("Failed to decrypt downloaded media {}",
+                                              id.toStdString());
                           QFile::remove(fileInfo.absoluteFilePath());
-                          then(id, QSize(), {}, QLatin1String(""));
+                          then(id, QSize(), QImage{}, QString{});
                           return;
                       }
-                      f.close();
-                      if (!media_files::restrictFilePermissions(fileInfo.absoluteFilePath())) {
-                          nhlog::net()->warn("Failed to restrict permissions on {}",
-                                             fileInfo.absoluteFilePath().toStdString());
-                          QFile::remove(fileInfo.absoluteFilePath());
-                          then(id, QSize(), {}, QLatin1String(""));
-                          return;
-                      }
-                      utils::markFileAsFromWeb(fileInfo.absoluteFilePath());
 
-                      QImage image =
-                        utils::readImageFromFile(fileInfo.absoluteFilePath(), requestedSize);
-                      image = scaleToRequestedSize(std::move(image), requestedSize);
+                      QImage image = utils::readImage(*plain, requestedSize);
+                      image        = scaleToRequestedSize(std::move(image), requestedSize);
                       if (radius != 0) {
                           image = clipRadius(std::move(image), radius);
                       }
@@ -591,7 +504,22 @@ MxcImageProvider::download(const QString &id,
                                     QString::fromStdString(originalFilename));
                       image.setText(QStringLiteral("mxc url"), "mxc://" + id);
 
-                      then(id, requestedSize, image, fileInfo.absoluteFilePath());
+                      QString cachePath;
+                      if (!image.isNull()) {
+                          if (media_files::writePrivateFile(fileInfo.absoluteFilePath(), raw)) {
+                              utils::markFileAsFromWeb(fileInfo.absoluteFilePath());
+                              cachePath = fileInfo.absoluteFilePath();
+                          } else {
+                              nhlog::net()->warn("Failed to cache media {} at {}",
+                                                 id.toStdString(),
+                                                 fileInfo.absoluteFilePath().toStdString());
+                              QFile::remove(fileInfo.absoluteFilePath());
+                          }
+                      } else {
+                          QFile::remove(fileInfo.absoluteFilePath());
+                      }
+
+                      then(id, requestedSize, image, cachePath);
                   } catch (const std::exception &e) {
                       nhlog::net()->error("Exception while processing downloaded media {}: {}",
                                           id.toStdString(),

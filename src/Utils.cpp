@@ -49,6 +49,7 @@
 #include "HtmlSanitizer.h"
 #include "Logging.h"
 #include "MatrixClient.h"
+#include "MediaFileUtils.h"
 #include "UserSettingsPage.h"
 
 static QString
@@ -2161,15 +2162,10 @@ utils::secureSettingsPermissions(QSettings *settings)
 
     const QFileInfo fileInfo(settings->fileName());
     const QFileInfo dirInfo(fileInfo.absolutePath());
-    if (dirInfo.exists() &&
-        !QFile::setPermissions(dirInfo.absoluteFilePath(),
-                               QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                                 QFileDevice::ExeOwner))
+    if (dirInfo.exists() && !media_files::ensurePrivateDirectory(dirInfo.absoluteFilePath()))
         qWarning() << "Failed to set permissions on settings directory"
                    << dirInfo.absoluteFilePath();
-    if (fileInfo.exists() &&
-        !QFile::setPermissions(fileInfo.absoluteFilePath(),
-                               QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+    if (fileInfo.exists() && !media_files::restrictFilePermissions(fileInfo.absoluteFilePath()))
         qWarning() << "Failed to set permissions on settings file" << fileInfo.absoluteFilePath();
 }
 

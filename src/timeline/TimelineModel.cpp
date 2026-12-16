@@ -2172,39 +2172,39 @@ TimelineModel::saveMedia(const QString &eventId) const
 
     const auto url = mxcUrl.toStdString();
 
-    http::client()->download(url,
-                             [filename, url, encryptionInfo](const std::string &data,
-                                                             const std::string &,
-                                                             const std::string &,
-                                                             mtx::http::RequestErr err) {
-                                 if (err) {
-                                     nhlog::net()->warn("failed to retrieve image {}: {} {}",
-                                                        url,
-                                                        err->matrix_error.error,
-                                                        static_cast<int>(err->status_code));
-                                     return;
-                                 }
+    http::client()->download(
+      url,
+      [filename, url, encryptionInfo](const std::string &data,
+                                      const std::string &,
+                                      const std::string &,
+                                      mtx::http::RequestErr err) {
+          if (err) {
+              nhlog::net()->warn("failed to retrieve image {}: {} {}",
+                                 url,
+                                 err->matrix_error.error,
+                                 static_cast<int>(err->status_code));
+              return;
+          }
 
-                                 try {
-                                     auto temp = data;
-                                     if (encryptionInfo)
-                                         temp = mtx::crypto::to_string(
-                                           mtx::crypto::decrypt_file(temp, encryptionInfo.value()));
+          try {
+              const auto plain =
+                media_files::decryptMedia(data, encryptionInfo ? &*encryptionInfo : nullptr);
+              if (!plain) {
+                  nhlog::ui()->warn("Error while decrypting media to save");
+                  return;
+              }
 
-                                     QFile file(filename);
+              if (!media_files::writePrivateFile(filename, *plain)) {
+                  nhlog::ui()->warn("Error while saving file to: {}", filename.toStdString());
+                  return;
+              }
+              utils::markFileAsFromWeb(filename);
 
-                                     if (!file.open(QIODevice::WriteOnly))
-                                         return;
-
-                                     file.write(QByteArray(temp.data(), (int)temp.size()));
-                                     file.close();
-                                     utils::markFileAsFromWeb(filename);
-
-                                     return;
-                                 } catch (const std::exception &e) {
-                                     nhlog::ui()->warn("Error while saving file to: {}", e.what());
-                                 }
-                             });
+              return;
+          } catch (const std::exception &e) {
+              nhlog::ui()->warn("Error while saving file to: {}", e.what());
+          }
+      });
     return true;
 }
 
@@ -2243,12 +2243,14 @@ TimelineModel::copyMedia(const QString &eventId) const
           }
 
           try {
-              auto temp = data;
-              if (encryptionInfo)
-                  temp =
-                    mtx::crypto::to_string(mtx::crypto::decrypt_file(temp, encryptionInfo.value()));
+              auto plain =
+                media_files::decryptMedia(data, encryptionInfo ? &*encryptionInfo : nullptr);
+              if (!plain) {
+                  nhlog::ui()->warn("Error while decrypting media for clipboard: {}", url);
+                  return;
+              }
 
-              auto by                 = QByteArray(temp.data(), (qsizetype)temp.size());
+              auto by                 = std::move(*plain);
               QMimeData *clipContents = new QMimeData();
               clipContents->setData(mimeType, by);
 
@@ -2318,14 +2320,11 @@ TimelineModel::cacheMedia(const QString &eventId,
     }
 
     const auto url     = mxcUrl.toStdString();
-    const auto name    = parsedMxc->server + u'/' + parsedMxc->mediaId;
-    const auto encoded = QString::fromUtf8(
-      name.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+    const auto encoded = media_files::mxcCacheKey(parsedMxc->server, parsedMxc->mediaId);
     const auto encryptionSuffix =
       media_files::encryptionCacheSuffix(encryptionInfo ? &*encryptionInfo : nullptr);
-    const QString cacheDir =
-      QStringLiteral("%1/media_cache/encrypted")
-        .arg(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+    const QString cacheDir = media_files::mediaCacheDirectory(
+      QStandardPaths::writableLocation(QStandardPaths::CacheLocation), QStringLiteral("encrypted"));
     if (!media_files::ensurePrivateDirectory(cacheDir)) {
         nhlog::net()->warn("Failed to prepare private media cache directory {}",
                            cacheDir.toStdString());
@@ -2338,10 +2337,9 @@ TimelineModel::cacheMedia(const QString &eventId,
         return;
     }
 
-    const QString cachePath =
-      QStringLiteral("%1/%2%3.%4").arg(cacheDir, encoded, encryptionSuffix, *suffix);
-    const QString tempPath =
-      QStringLiteral("%1/%2%3.%4").arg(tempDir, encoded, encryptionSuffix, *suffix);
+    const auto fileName     = QStringLiteral("%1%2.%3").arg(encoded, encryptionSuffix, *suffix);
+    const QString cachePath = QDir(cacheDir).filePath(fileName);
+    const QString tempPath  = QDir(tempDir).filePath(fileName);
     if (QDir::cleanPath(cachePath) != cachePath || QDir::cleanPath(tempPath) != tempPath) {
         nhlog::net()->warn("mxcUrl '{}' is not safe, not downloading file", url);
         return;
@@ -2369,49 +2367,48 @@ TimelineModel::cacheMedia(const QString &eventId,
         return;
     }
 
-    auto decryptAndWriteTemp = [encryptionInfo](const QByteArray &raw, const QString &path) {
-        try {
-            QByteArray plain = raw;
-            if (encryptionInfo) {
-                std::string temp(raw.constData(), raw.size());
-                temp =
-                  mtx::crypto::to_string(mtx::crypto::decrypt_file(temp, encryptionInfo.value()));
-                plain = QByteArray(temp.data(), static_cast<int>(temp.size()));
-            }
-            if (!media_files::writePrivateFile(path, plain))
-                return false;
-            utils::markFileAsFromWeb(path);
-            return true;
-        } catch (const std::exception &e) {
-            nhlog::ui()->warn("Error while decrypting media: {}", e.what());
-            QFile::remove(path);
+    auto decryptRaw = [encryptionInfo](const QByteArray &raw) {
+        return media_files::decryptMedia(raw, encryptionInfo ? &*encryptionInfo : nullptr);
+    };
+
+    auto writeTemp = [](const QByteArray &plain, const QString &path) {
+        if (!media_files::writePrivateFile(path, plain))
             return false;
-        }
+        utils::markFileAsFromWeb(path);
+        return true;
     };
 
     const QFileInfo cacheInfo(cachePath);
     if (cacheInfo.exists() && cacheInfo.isFile() && !cacheInfo.isSymLink() &&
         cacheInfo.isReadable()) {
-        QThreadPool::globalInstance()->start([cachePath, tempPath, decryptAndWriteTemp, deliver] {
-            QFile file(cachePath);
-            if (!file.open(QIODevice::ReadOnly)) {
+        QThreadPool::globalInstance()->start([cachePath, tempPath, decryptRaw, writeTemp, deliver] {
+            const auto raw = media_files::readPrivateFile(cachePath);
+            if (!raw) {
                 nhlog::net()->warn("Failed to read cached media {}", cachePath.toStdString());
+                QFile::remove(cachePath);
                 return;
             }
-            const QByteArray raw = file.readAll();
-            file.close();
-            if (decryptAndWriteTemp(raw, tempPath))
+            const auto plain = decryptRaw(*raw);
+            if (!plain) {
+                nhlog::ui()->warn("Error while decrypting cached media {}",
+                                  cachePath.toStdString());
+                QFile::remove(cachePath);
+                return;
+            }
+            if (writeTemp(*plain, tempPath))
                 deliver(tempPath);
         });
         return;
     }
+    if (cacheInfo.exists() || cacheInfo.isSymLink())
+        QFile::remove(cachePath);
 
     http::client()->download(
       url,
-      [cachePath, tempPath, url, decryptAndWriteTemp, deliver](const std::string &data,
-                                                               const std::string &,
-                                                               const std::string &,
-                                                               mtx::http::RequestErr err) {
+      [cachePath, tempPath, url, decryptRaw, writeTemp, deliver](const std::string &data,
+                                                                 const std::string &,
+                                                                 const std::string &,
+                                                                 mtx::http::RequestErr err) {
           if (err) {
               nhlog::net()->warn("failed to retrieve image {}: {} {}",
                                  url,
@@ -2420,13 +2417,19 @@ TimelineModel::cacheMedia(const QString &eventId,
               return;
           }
 
-          const QByteArray raw(data.data(), static_cast<int>(data.size()));
+          const QByteArray raw(data.data(), static_cast<qsizetype>(data.size()));
           if (media_files::writePrivateFile(cachePath, raw))
               utils::markFileAsFromWeb(cachePath);
           else
               nhlog::net()->warn("Failed to cache media {} at {}", url, cachePath.toStdString());
 
-          if (decryptAndWriteTemp(raw, tempPath))
+          const auto plain = decryptRaw(raw);
+          if (!plain) {
+              nhlog::ui()->warn("Error while decrypting media {}", url);
+              QFile::remove(cachePath);
+              return;
+          }
+          if (writeTemp(*plain, tempPath))
               deliver(tempPath);
       });
 }
