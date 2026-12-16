@@ -392,6 +392,11 @@ TimelineViewManager::saveMedia(QString mxcUrl)
 void
 TimelineViewManager::copyImage(const QString &mxcUrl) const
 {
+    if (!media_url::isValidMxcUri(mxcUrl)) {
+        nhlog::net()->warn("Refusing to copy media with invalid mxc URI");
+        return;
+    }
+
     const auto url = mxcUrl.toStdString();
     QString mimeType;
 
@@ -566,6 +571,9 @@ TimelineViewManager::forwardMessageToRoom(mtx::events::collections::TimelineEven
     std::optional<mtx::crypto::EncryptedFile> encryptionInfo = mtx::accessors::file(*e);
 
     if (encryptionInfo && !cache::isRoomEncrypted(roomId.toStdString())) {
+        if (!media_url::isValidMxcUri(QString::fromStdString(content)))
+            return;
+
         http::client()->download(
           content,
           [self = QPointer<TimelineViewManager>(this), roomId, ev = *e, encryptionInfo](

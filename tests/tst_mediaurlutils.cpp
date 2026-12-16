@@ -24,8 +24,11 @@ class MediaUrlUtilsTest : public QObject
 private slots:
     void validMxcUri_data();
     void validMxcUri();
+    void parseMxcUri();
     void toImageUrl_data();
     void toImageUrl();
+    void parseImageProviderId_data();
+    void parseImageProviderId();
     void imageEncryptionRoundTrip();
     void imageEncryptionInvalid();
     void decodeImageEncryptionInvalid();
@@ -38,7 +41,21 @@ MediaUrlUtilsTest::validMxcUri_data()
     QTest::addColumn<bool>("valid");
 
     QTest::newRow("valid") << QStringLiteral("mxc://example.org/abc123") << true;
-    QTest::newRow("with-query") << QStringLiteral("mxc://example.org/abc123?foo=bar") << true;
+    QTest::newRow("valid-port") << QStringLiteral("mxc://example.org:8448/abc123") << true;
+    QTest::newRow("valid-ipv6") << QStringLiteral("mxc://[2001:db8::1]:8448/abc123") << true;
+    QTest::newRow("valid-chars") << QStringLiteral("mxc://example.org/a-b_c.d~e") << true;
+    QTest::newRow("with-query") << QStringLiteral("mxc://example.org/abc123?foo=bar") << false;
+    QTest::newRow("with-fragment") << QStringLiteral("mxc://example.org/abc123#frag") << false;
+    QTest::newRow("extra-slash") << QStringLiteral("mxc://example.org/abc123/extra") << false;
+    QTest::newRow("double-slash") << QStringLiteral("mxc://example.org//abc123") << false;
+    QTest::newRow("empty-server") << QStringLiteral("mxc:///abc123") << false;
+    QTest::newRow("empty-media") << QStringLiteral("mxc://example.org/") << false;
+    QTest::newRow("missing-media") << QStringLiteral("mxc://example.org") << false;
+    QTest::newRow("userinfo") << QStringLiteral("mxc://user@example.org/abc123") << false;
+    QTest::newRow("invalid-port") << QStringLiteral("mxc://example.org:99999/abc123") << false;
+    QTest::newRow("empty-port") << QStringLiteral("mxc://example.org:/abc123") << false;
+    QTest::newRow("backslash") << QStringLiteral("mxc://example.org\\abc123") << false;
+    QTest::newRow("encoded-separator") << QStringLiteral("mxc://example.org/abc%3F123") << false;
     QTest::newRow("empty") << QString() << false;
     QTest::newRow("prefix-only") << QStringLiteral("mxc://") << false;
     QTest::newRow("prefix-space") << QStringLiteral("mxc://   ") << false;
@@ -62,6 +79,18 @@ MediaUrlUtilsTest::validMxcUri()
 }
 
 void
+MediaUrlUtilsTest::parseMxcUri()
+{
+    const auto parsed =
+      media_url::parseMxcUri(QStringLiteral("mxc://example.org:8448/a-b_c.d~e"));
+    QVERIFY(parsed.has_value());
+    QCOMPARE(parsed->server, QStringLiteral("example.org:8448"));
+    QCOMPARE(parsed->mediaId, QStringLiteral("a-b_c.d~e"));
+
+    QVERIFY(!media_url::parseMxcUri(QStringLiteral("mxc://example.org/abc?height=1")).has_value());
+}
+
+void
 MediaUrlUtilsTest::toImageUrl_data()
 {
     QTest::addColumn<QString>("url");
@@ -72,6 +101,30 @@ MediaUrlUtilsTest::toImageUrl_data()
                            << QStringLiteral("image://MxcImage/example.org/abc123");
     QTest::newRow("scale") << QStringLiteral("mxc://example.org/abc123") << QStringLiteral("?scale")
                            << QStringLiteral("image://MxcImage/example.org/abc123?scale");
+    QTest::newRow("height") << QStringLiteral("mxc://example.org/abc123")
+                            << QStringLiteral("?height=100")
+                            << QStringLiteral("image://MxcImage/example.org/abc123?height=100");
+    QTest::newRow("combined") << QStringLiteral("mxc://example.org/abc123")
+                              << QStringLiteral("?scale&retry=1&enc=AAAA")
+                              << QStringLiteral(
+                                   "image://MxcImage/example.org/abc123?scale&retry=1&enc=AAAA");
+    QTest::newRow("uri-with-query")
+      << QStringLiteral("mxc://example.org/abc123?height=100000") << QString()
+      << QStringLiteral("");
+    QTest::newRow("uri-with-fragment") << QStringLiteral("mxc://example.org/abc123#frag")
+                                       << QString() << QString();
+    QTest::newRow("uri-extra-slash") << QStringLiteral("mxc://example.org/abc123/extra")
+                                     << QString() << QString();
+    QTest::newRow("unknown-query") << QStringLiteral("mxc://example.org/abc123")
+                                   << QStringLiteral("?foo=bar") << QString();
+    QTest::newRow("invalid-height") << QStringLiteral("mxc://example.org/abc123")
+                                    << QStringLiteral("?height=abc") << QString();
+    QTest::newRow("missing-question-mark") << QStringLiteral("mxc://example.org/abc123")
+                                           << QStringLiteral("scale") << QString();
+    QTest::newRow("query-fragment") << QStringLiteral("mxc://example.org/abc123")
+                                    << QStringLiteral("?scale#frag") << QString();
+    QTest::newRow("empty-query") << QStringLiteral("mxc://example.org/abc123") << QStringLiteral("?")
+                                 << QString();
     QTest::newRow("https-rejected")
       << QStringLiteral("https://attacker.example/pixel.png") << QString() << QString();
     QTest::newRow("https-query-rejected") << QStringLiteral("https://attacker.example/pixel.png")
@@ -89,6 +142,43 @@ MediaUrlUtilsTest::toImageUrl()
     QFETCH(QString, expected);
 
     QCOMPARE(media_url::toImageUrl(url, query), expected);
+}
+
+void
+MediaUrlUtilsTest::parseImageProviderId_data()
+{
+    QTest::addColumn<QString>("id");
+    QTest::addColumn<QString>("expectedMxc");
+    QTest::addColumn<QString>("expectedQuery");
+
+    QTest::newRow("plain") << QStringLiteral("example.org/abc123")
+                           << QStringLiteral("mxc://example.org/abc123") << QString();
+    QTest::newRow("query") << QStringLiteral("example.org/abc123?scale&height=100")
+                           << QStringLiteral("mxc://example.org/abc123")
+                           << QStringLiteral("scale&height=100");
+    QTest::newRow("port") << QStringLiteral("example.org:8448/abc123?radius=25")
+                          << QStringLiteral("mxc://example.org:8448/abc123")
+                          << QStringLiteral("radius=25");
+}
+
+void
+MediaUrlUtilsTest::parseImageProviderId()
+{
+    QFETCH(QString, id);
+    QFETCH(QString, expectedMxc);
+    QFETCH(QString, expectedQuery);
+
+    const auto parsed = media_url::parseImageProviderId(id);
+    QVERIFY(parsed.has_value());
+    QCOMPARE(parsed->mxcUrl, expectedMxc);
+    QCOMPARE(parsed->query, expectedQuery);
+
+    QVERIFY(!media_url::parseImageProviderId(QString()).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org")).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc?height=1?x")).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc?scale#frag")).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc/extra")).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("mxc://example.org/abc?height=1")).has_value());
 }
 
 void

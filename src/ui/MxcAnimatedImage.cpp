@@ -17,6 +17,7 @@
 #include "MatrixClient.h"
 #include "MediaFileUtils.h"
 #include "MediaFilenameUtils.h"
+#include "MediaUrlUtils.h"
 #include "Utils.h"
 #include "timeline/TimelineModel.h"
 
@@ -67,7 +68,7 @@ MxcAnimatedImage::startDownload()
     auto encryptionInfo = mtx::accessors::file(*event);
 
     // If the message is a link to a non mxcUrl, don't download it
-    if (!mxcUrl.startsWith(QLatin1String("mxc://"))) {
+    if (!media_url::isValidMxcUri(mxcUrl)) {
         return;
     }
 

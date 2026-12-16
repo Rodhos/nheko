@@ -75,6 +75,38 @@ encryptionQuery(const std::optional<mtx::crypto::EncryptedFile> &info, const QSt
     return encoded.isEmpty() ? QString{} : QStringLiteral("enc=") + encoded;
 }
 
+QString
+rewriteMxcImageSources(QString text, const QString &query)
+{
+    auto replace = [&query](QString input,
+                            const QRegularExpression &pattern,
+                            const QString &quote) {
+        QString output;
+        qsizetype last = 0;
+        auto matches   = pattern.globalMatch(input);
+        while (matches.hasNext()) {
+            const auto match = matches.next();
+            output += QStringView(input).mid(last, match.capturedStart() - last).toString();
+
+            const auto imageUrl =
+              media_url::toImageUrl(QStringLiteral("mxc://") + match.captured(1), query);
+            if (imageUrl.isEmpty())
+                output += match.captured(0);
+            else
+                output += QStringLiteral("src=") + quote + imageUrl.toHtmlEscaped() + quote;
+            last = match.capturedEnd();
+        }
+        output += QStringView(input).mid(last).toString();
+        return output;
+    };
+
+    static const QRegularExpression doubleQuoted(QStringLiteral("src=\"mxc://([^\"]*)\""));
+    static const QRegularExpression singleQuoted(QStringLiteral("src='mxc://([^']*)'"));
+    text = replace(text, doubleQuoted, QStringLiteral("\""));
+    text = replace(text, singleQuoted, QStringLiteral("'"));
+    return text;
+}
+
 struct RoomEventType
 {
     template<class T>
@@ -741,13 +773,7 @@ TimelineModel::data(const mtx::events::collections::TimelineEvents &event, int r
             }
 
             // Replace src in current <img>.
-            const static QRegularExpression matchImgUri(QStringLiteral("src=\"mxc://([^\"]*)\""));
-            imgReplacement.replace(matchImgUri,
-                                   QStringLiteral(R"(src="image://mxcImage/\1%1")").arg(imgParams));
-            // Same regex but for single quotes around the src
-            const static QRegularExpression matchImgUri2(QStringLiteral("src=\'mxc://([^\']*)\'"));
-            imgReplacement.replace(matchImgUri2,
-                                   QStringLiteral("src=\'image://mxcImage/\\1%1\'").arg(imgParams));
+            imgReplacement = rewriteMxcImageSources(std::move(imgReplacement), imgParams);
 
             // Replace <img> in formattedBody_ with our new <img>.
             formattedBody_.replace(curImg, imgReplacement);
@@ -790,15 +816,18 @@ TimelineModel::data(const mtx::events::collections::TimelineEvents &event, int r
                             .arg(displayName(QString::fromStdString(e.sender)))
                             .arg(QString::fromStdString(e.content.topic).toHtmlEscaped());
                   } else if constexpr (t == mtx::events::EventType::RoomAvatar) {
-                      if (e.content.url.starts_with("mxc://"))
+                      if (e.content.url.starts_with("mxc://")) {
+                          const auto imageUrl =
+                            media_url::toImageUrl(QString::fromStdString(e.content.url));
+                          if (!imageUrl.isEmpty())
+                              return tr("%1 changed the room avatar to: %2")
+                                .arg(displayName(QString::fromStdString(e.sender)))
+                                .arg(QStringLiteral("<img height=\"32\" src=\"%1\">")
+                                       .arg(imageUrl.toHtmlEscaped()));
                           return tr("%1 changed the room avatar to: %2")
                             .arg(displayName(QString::fromStdString(e.sender)))
-                            .arg(QStringLiteral("<img height=\"32\" src=\"%1\">")
-                                   .arg(QUrl::toPercentEncoding(
-                                     QString::fromStdString(e.content.url)
-                                       .replace("mxc://", "image://MxcImage/"),
-                                     ":/")));
-                      else
+                            .arg(QString::fromStdString(e.content.url).toHtmlEscaped());
+                      } else
                           return tr("%1 removed the room avatar.")
                             .arg(displayName(QString::fromStdString(e.sender)));
                   } else if constexpr (t == mtx::events::EventType::RoomPinnedEvents)
@@ -2110,6 +2139,11 @@ TimelineModel::saveMedia(const QString &eventId) const
 
     auto encryptionInfo = mtx::accessors::file(*event);
 
+    if (!media_url::isValidMxcUri(mxcUrl)) {
+        nhlog::net()->warn("Refusing to save media with invalid mxc URI");
+        return false;
+    }
+
     qml_mtx_events::EventType eventType = toRoomEventType(*event);
 
     QString dialogTitle;
@@ -2197,6 +2231,11 @@ TimelineModel::copyMedia(const QString &eventId) const
 
     auto encryptionInfo = mtx::accessors::file(*event);
 
+    if (!media_url::isValidMxcUri(mxcUrl)) {
+        nhlog::net()->warn("Refusing to copy media with invalid mxc URI");
+        return false;
+    }
+
     const auto url = mxcUrl.toStdString();
 
     http::client()->download(
@@ -2261,6 +2300,10 @@ TimelineModel::cacheMedia(const QString &eventId,
     // If the message is a link to a non mxcUrl, don't download it
     if (!mxcUrl.startsWith(QLatin1String("mxc://"))) {
         emit mediaCached(mxcUrl, mxcUrl);
+        return;
+    }
+    if (!media_url::isValidMxcUri(mxcUrl)) {
+        nhlog::net()->warn("Refusing to cache media with invalid mxc URI");
         return;
     }
 
@@ -2964,14 +3007,11 @@ TimelineModel::formatImagePackEvent(
             if (!oldI.count(shortcode)) {
                 const auto escapedShortcode = QString::fromStdString(shortcode).toHtmlEscaped();
                 auto url                    = QString::fromStdString(img.url);
-                if (url.startsWith(QLatin1String("mxc://")))
+                if (const auto imageUrl = media_url::toImageUrl(url); !imageUrl.isEmpty())
                     added.push_back(
                       QStringLiteral("<img data-mx-emoticon height=%1 src=\"%2\"> (~%3)")
                         .arg(ascent)
-                        .arg(
-                          url.replace(QLatin1String("mxc://"), QStringLiteral("image://mxcImage/"))
-                            .toHtmlEscaped(),
-                          escapedShortcode));
+                        .arg(imageUrl.toHtmlEscaped(), escapedShortcode));
                 else
                     added.push_back(QStringLiteral("(~%1)").arg(escapedShortcode));
             }

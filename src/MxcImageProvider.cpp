@@ -18,6 +18,9 @@
 #include <QStandardPaths>
 #include <QThreadPool>
 #include <QTimer>
+#include <QUrlQuery>
+
+#include <cmath>
 
 #include "Logging.h"
 #include "MatrixClient.h"
@@ -67,6 +70,42 @@ encryptionCacheSuffix(const std::optional<mtx::crypto::EncryptedFile> &encryptio
 
     return QStringLiteral("_enc_") + QString::fromLatin1(hash.result().toHex());
 }
+
+QString
+encodeMxcComponent(QStringView value)
+{
+    constexpr char hex[] = "0123456789ABCDEF";
+    QByteArray encoded;
+    encoded.reserve(value.size());
+    for (const auto c : value) {
+        const auto u = c.unicode();
+        if ((u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') ||
+            u == '-' || u == '.' || u == '_' || u == '~') {
+            encoded.append(static_cast<char>(u));
+        } else {
+            encoded.append('%');
+            encoded.append(hex[(u >> 4) & 0xF]);
+            encoded.append(hex[u & 0xF]);
+        }
+    }
+    return QString::fromLatin1(encoded);
+}
+
+class MxcImageErrorResponse final : public QQuickImageResponse
+{
+public:
+    explicit MxcImageErrorResponse(QString error)
+      : m_error(std::move(error))
+    {
+        QTimer::singleShot(0, this, [this] { emit finished(); });
+    }
+
+    QQuickTextureFactory *textureFactory() const override { return nullptr; }
+    QString errorString() const override { return m_error; }
+
+private:
+    QString m_error;
+};
 }
 
 MxcImageProvider::MxcImageProvider()
@@ -121,7 +160,6 @@ MxcImageProvider::MxcImageProvider()
 QQuickImageResponse *
 MxcImageProvider::requestImageResponse(const QString &id, const QSize &requestedSize)
 {
-    auto id_      = id;
     bool crop     = true;
     double radius = 0;
     auto size     = requestedSize;
@@ -130,36 +168,50 @@ MxcImageProvider::requestImageResponse(const QString &id, const QSize &requested
     if (requestedSize.width() == 0 && requestedSize.height() == 0)
         size = QSize();
 
-    auto queryStart = id.lastIndexOf('?');
-    if (queryStart != -1) {
-        id_            = id.left(queryStart);
-        auto query     = QStringView(id).mid(queryStart + 1);
-        auto queryBits = query.split('&');
+    const auto request = media_url::parseImageProviderId(id);
+    if (!request) {
+        nhlog::ui()->warn("Rejecting invalid image request {}", id.toStdString());
+        return new MxcImageErrorResponse(QStringLiteral("Invalid image URL"));
+    }
 
-        for (auto b : std::as_const(queryBits)) {
-            if (b == QStringView(u"scale")) {
+    const auto &id_       = request->mxcUrl;
+    const auto queryItems = QUrlQuery(request->query).queryItems(QUrl::FullyEncoded);
+    for (const auto &item : queryItems) {
+        const auto &key   = item.first;
+        const auto &value = item.second;
+        if (key == QLatin1String("scale")) {
+            if (value.isEmpty())
                 crop = false;
-            } else if (b.startsWith(QStringView(u"radius="))) {
-                radius = b.mid(7).toDouble();
-            } else if (b.startsWith(u"height=")) {
-                size.setHeight(b.mid(7).toInt());
+        } else if (key == QLatin1String("radius")) {
+            bool ok       = false;
+            const auto r  = value.toDouble(&ok);
+            if (ok && std::isfinite(r) && r >= 0)
+                radius = r;
+        } else if (key == QLatin1String("height")) {
+            bool ok      = false;
+            const auto h = value.toInt(&ok);
+            if (ok && h > 0) {
+                size.setHeight(h);
                 size.setWidth(0);
-            } else if (b.startsWith(u"enc=")) {
-                const auto decoded = media_url::decodeImageEncryption(
-                  b.mid(4).toString(), QStringLiteral("mxc://") + id_);
-                if (decoded)
-                    encryptionInfo = toEncryptedFile(*decoded);
-                else
-                    nhlog::ui()->warn("Ignoring invalid encryption info for image {}",
-                                      id_.toStdString());
             }
+        } else if (key == QLatin1String("enc")) {
+            const auto decoded = media_url::decodeImageEncryption(value, id_);
+            if (decoded)
+                encryptionInfo = toEncryptedFile(*decoded);
+            else
+                nhlog::ui()->warn("Ignoring invalid encryption info for image {}",
+                                  id_.toStdString());
         }
     }
 
     if (size.width() < 0 || size.height() < 0)
         nhlog::ui()->trace("No source size for image {}", id.toStdString());
 
-    return new MxcImageResponse(id_, crop, radius, size, std::move(encryptionInfo));
+    return new MxcImageResponse(id_.mid(QStringLiteral("mxc://").size()),
+                                crop,
+                                radius,
+                                size,
+                                std::move(encryptionInfo));
 }
 
 void
@@ -266,6 +318,14 @@ MxcImageProvider::download(const QString &id,
         return;
     }
 
+    const auto parsedId = media_url::parseMxcUri(QStringLiteral("mxc://") + id);
+    if (!parsedId) {
+        nhlog::net()->warn("Refusing to download image with invalid mxc ID '{}'",
+                           id.toStdString());
+        then(id, QSize{}, QImage{}, QString{});
+        return;
+    }
+
     bool cropLocally = false;
     if (crop && requestedSize.width() > 96) {
         crop        = false;
@@ -325,7 +385,9 @@ MxcImageProvider::download(const QString &id,
         }
 
         mtx::http::ThumbOpts opts;
-        opts.mxc_url = "mxc://" + id.toStdString();
+        opts.mxc_url = ("mxc://" + encodeMxcComponent(parsedId->server) + "/" +
+                        encodeMxcComponent(parsedId->mediaId))
+                         .toStdString();
         opts.width  = static_cast<uint16_t>(requestedSize.width());
         opts.height = static_cast<uint16_t>(requestedSize.height());
         opts.method = crop ? "crop" : "scale";
@@ -384,7 +446,8 @@ MxcImageProvider::download(const QString &id,
                   QFile::remove(fileInfo.absoluteFilePath());
                   then(id, QSize(), QImage{}, QString{});
               }
-          });
+          },
+          false);
     } else {
         try {
             QString fileName = QStringLiteral("%1_radius%2%3")
