@@ -34,12 +34,21 @@ public:
     {
     }
 
-    void toastActivated() const { manager->notificationClicked(roomid, eventid); }
+    void toastActivated() const
+    {
+        auto self = manager;
+        utils::runOnGuiThread([self, roomId = roomid, eventId = eventid] {
+            if (!self)
+                return;
+
+            emit self->notificationClicked(roomId, eventId);
+        });
+    }
     void toastActivated(int) const {}
     void toastFailed() const { std::wcout << L"Error showing current toast" << std::endl; }
     void toastDismissed(WinToastDismissalReason) const {}
 
-    NotificationsManager *manager;
+    QPointer<NotificationsManager> manager;
     QString roomid;
     QString eventid;
 };
