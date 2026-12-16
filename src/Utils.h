@@ -146,7 +146,7 @@ markdownToHtml(const QString &text, bool rainbowify = false, bool noExtensions =
 QString
 escapeMentionMarkdown(QString input);
 
-//! Escape every html tag, that was not whitelisted
+//! Sanitize HTML using the rich-text tag and attribute allowlist.
 QString
 escapeBlacklistedHtml(const QString &data);
 

@@ -52,3 +52,16 @@ target_include_directories(tst_mediaurlutils PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(tst_mediaurlutils PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME tst_mediaurlutils COMMAND tst_mediaurlutils)
+
+add_executable(tst_htmlsanitizer
+    tst_htmlsanitizer.cpp
+    ${CMAKE_SOURCE_DIR}/src/HtmlSanitizer.cpp
+)
+
+set_target_properties(tst_htmlsanitizer PROPERTIES AUTOMOC ON)
+
+target_include_directories(tst_htmlsanitizer PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
+target_link_libraries(tst_htmlsanitizer PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME tst_htmlsanitizer COMMAND tst_htmlsanitizer)

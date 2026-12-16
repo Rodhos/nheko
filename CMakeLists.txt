@@ -535,6 +535,8 @@ set(SRC_FILES
     src/MediaFilenameUtils.h
     src/MediaUrlUtils.cpp
     src/MediaUrlUtils.h
+    src/HtmlSanitizer.cpp
+    src/HtmlSanitizer.h
     src/Utils.cpp
     src/Utils.h
 
