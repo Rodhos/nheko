@@ -43,6 +43,7 @@ Popup {
             Layout.topMargin: callInv.parent.height / 25
             Layout.fillWidth: true
             text: CallManager.callPartyDisplayName
+            textFormat: Text.PlainText
             font.pointSize: fontMetrics.font.pointSize * 2
             color: palette.windowText
             horizontalAlignment: Text.AlignHCenter

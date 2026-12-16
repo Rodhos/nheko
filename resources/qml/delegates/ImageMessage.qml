@@ -18,6 +18,7 @@ AbstractButton {
     required property string fileEncryption
     required property string blurhash
     required property string body
+    required property string plainBody
     required property string filename
     required property string eventId
     required property int containerHeight
@@ -243,7 +244,8 @@ AbstractButton {
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
             // See this MSC: https://github.com/matrix-org/matrix-doc/pull/2530
-            text: filename ? filename : body
+            text: filename ? filename : plainBody
+            textFormat: Text.PlainText
             color: palette.text
         }
 

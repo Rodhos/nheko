@@ -583,6 +583,7 @@ TimelineModel::roleNames() const
       {TypeString, "typeString"},
       {IsOnlyEmoji, "isOnlyEmoji"},
       {Body, "body"},
+      {PlainBody, "plainBody"},
       {FormattedBody, "formattedBody"},
       {FormattedStateEvent, "formattedStateEvent"},
       {IsSender, "isSender"},
@@ -688,6 +689,8 @@ TimelineModel::data(const mtx::events::collections::TimelineEvents &event, int r
     }
     case Body:
         return QVariant(utils::replaceEmoji(QString::fromStdString(body(event)).toHtmlEscaped()));
+    case PlainBody:
+        return QVariant(QString::fromStdString(body(event)));
     case FormattedBody: {
         const static QRegularExpression replyFallback(
           QStringLiteral("<mx-reply>.*</mx-reply>"),

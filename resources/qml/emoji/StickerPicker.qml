@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import "../"
+import "../components"
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -155,9 +156,10 @@ Menu {
                             width: stickerDim
                             height: stickerDim
                             hoverEnabled: true
-                            ToolTip.text: ":" + modelData.shortcode + ": - " + (modelData.unicode ? modelData.unicodeName : modelData.body)
-                            ToolTip.visible: hovered
-                            Component.onCompleted: ToolTip.toolTip.contentItem.textFormat = Text.PlainText
+                            PlainToolTip {
+                                text: ":" + modelData.shortcode + ": - " + (modelData.unicode ? modelData.unicodeName : modelData.body)
+                                visible: del.hovered
+                            }
                             // TODO: maybe add favorites at some point?
                             onClicked: {
                                 console.debug("Picked " + modelData);
@@ -230,6 +232,8 @@ Menu {
                 clip: true
 
                 delegate: Avatar {
+                    id: packAvatar
+
                     height: sidebarAvatarSize
                     width: sidebarAvatarSize
                     url: Nheko.mxcImageUrl(modelData.url)
@@ -238,10 +242,11 @@ Menu {
                     roomid: modelData.name
 
                     hoverEnabled: true
-                    ToolTip.visible: hovered
-                    ToolTip.delay: Nheko.tooltipDelay
-                    ToolTip.text: modelData.name
-                    Component.onCompleted: ToolTip.toolTip.contentItem.textFormat = Text.PlainText
+                    PlainToolTip {
+                        visible: packAvatar.hovered
+                        delay: Nheko.tooltipDelay
+                        text: modelData.name
+                    }
                     onClicked: gridView.positionViewAtIndex(modelData.firstRowWith, ListView.Beginning)
                 }
             }

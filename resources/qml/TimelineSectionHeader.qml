@@ -63,9 +63,11 @@ Column {
         Avatar {
             id: messageUserAvatar
 
-            ToolTip.delay: Nheko.tooltipDelay
-            ToolTip.text: userid
-            ToolTip.visible: messageUserAvatar.hovered
+            PlainToolTip {
+                delay: Nheko.tooltipDelay
+                text: messageUserAvatar.userid
+                visible: messageUserAvatar.hovered
+            }
             displayName: userName
             height: Nheko.avatarSize * (Settings.smallAvatars ? 0.5 : 1)
             url: !room ? "" : Nheko.mxcImageUrl(room.avatarUrl(userId))
@@ -100,9 +102,11 @@ Column {
                 visible: isAdmin || isModerator // implicitly includes creators as well
             }
 
-            ToolTip.delay: Nheko.tooltipDelay
-            ToolTip.text: userId
-            ToolTip.visible: hovered
+            PlainToolTip {
+                delay: Nheko.tooltipDelay
+                text: userId
+                visible: userNameButton.hovered
+            }
             leftPadding: powerlevelIndicator.visible ? 16 : 0
             leftInset: 0
             rightInset: 0
