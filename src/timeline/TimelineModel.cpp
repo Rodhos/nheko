@@ -2302,7 +2302,8 @@ TimelineModel::cacheMedia(const QString &eventId,
         emit mediaCached(mxcUrl, mxcUrl);
         return;
     }
-    if (!media_url::isValidMxcUri(mxcUrl)) {
+    const auto parsedMxc = media_url::parseMxcUri(mxcUrl);
+    if (!parsedMxc) {
         nhlog::net()->warn("Refusing to cache media with invalid mxc URI");
         return;
     }
@@ -2327,10 +2328,12 @@ TimelineModel::cacheMedia(const QString &eventId,
         return;
     }
 
-    const auto url     = mxcUrl.toStdString();
-    const auto name    = QString(mxcUrl).remove(QStringLiteral("mxc://"));
-    const auto encoded = QString::fromUtf8(
+    const auto url              = mxcUrl.toStdString();
+    const auto name             = parsedMxc->server + u'/' + parsedMxc->mediaId;
+    const auto encoded          = QString::fromUtf8(
       name.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+    const auto encryptionSuffix = media_files::encryptionCacheSuffix(
+      encryptionInfo ? &*encryptionInfo : nullptr);
     const QString cacheDir =
       QStringLiteral("%1/media_cache/encrypted")
         .arg(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
@@ -2347,8 +2350,10 @@ TimelineModel::cacheMedia(const QString &eventId,
         return;
     }
 
-    const QString cachePath = QStringLiteral("%1/%2.%3").arg(cacheDir, encoded, *suffix);
-    const QString tempPath  = QStringLiteral("%1/%2.%3").arg(tempDir, encoded, *suffix);
+    const QString cachePath =
+      QStringLiteral("%1/%2%3.%4").arg(cacheDir, encoded, encryptionSuffix, *suffix);
+    const QString tempPath =
+      QStringLiteral("%1/%2%3.%4").arg(tempDir, encoded, encryptionSuffix, *suffix);
     if (QDir::cleanPath(cachePath) != cachePath || QDir::cleanPath(tempPath) != tempPath) {
         nhlog::net()->warn("mxcUrl '{}' is not safe, not downloading file", url);
         return;
