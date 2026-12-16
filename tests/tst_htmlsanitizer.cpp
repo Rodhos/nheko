@@ -178,6 +178,17 @@ HtmlSanitizerTest::urlSchemes_data()
                               << QStringLiteral("<img>");
     QTest::newRow("img-space") << QStringLiteral("<img src=\"mxc://example.org/a b\">")
                                << QStringLiteral("<img>");
+    QTest::newRow("img-mxc-missing-media")
+      << QStringLiteral("<img src=\"mxc://example.org\">") << QStringLiteral("<img>");
+    QTest::newRow("img-mxc-query")
+      << QStringLiteral("<img src=\"mxc://example.org/abc?x=1\">") << QStringLiteral("<img>");
+    QTest::newRow("img-mxc-fragment")
+      << QStringLiteral("<img src=\"mxc://example.org/abc#frag\">") << QStringLiteral("<img>");
+    QTest::newRow("img-mxc-dotdot")
+      << QStringLiteral("<img src=\"mxc://example.org/..\">") << QStringLiteral("<img>");
+    QTest::newRow("img-mxc-port")
+      << QStringLiteral("<img src=\"mxc://example.org:8448/abc\">")
+      << QStringLiteral("<img src=\"mxc://example.org:8448/abc\">");
 }
 
 void

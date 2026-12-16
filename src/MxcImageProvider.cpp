@@ -328,7 +328,12 @@ MxcImageProvider::download(const QString &id,
         QFileInfo fileInfo(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
                              "/media_cache",
                            fileName);
-        media_files::ensurePrivateDirectory(fileInfo.absolutePath());
+        if (!media_files::ensurePrivateDirectory(fileInfo.absolutePath())) {
+            nhlog::net()->warn("Failed to prepare private media cache directory {}",
+                               fileInfo.absolutePath().toStdString());
+            then(id, QSize{}, QImage{}, QString{});
+            return;
+        }
 
         if (fileInfo.exists()) {
             QImage image = utils::readImageFromFile(fileInfo.absoluteFilePath());
@@ -405,9 +410,15 @@ MxcImageProvider::download(const QString &id,
                   }
                   image.setText(QStringLiteral("mxc url"), "mxc://" + id);
                   if (image.save(fileInfo.absoluteFilePath(), "png")) {
-                      media_files::restrictFilePermissions(fileInfo.absoluteFilePath());
-                      utils::markFileAsFromWeb(fileInfo.absoluteFilePath());
-                      nhlog::ui()->debug("Wrote: {}", fileInfo.absoluteFilePath().toStdString());
+                      if (!media_files::restrictFilePermissions(fileInfo.absoluteFilePath())) {
+                          nhlog::net()->warn("Failed to restrict permissions on {}",
+                                             fileInfo.absoluteFilePath().toStdString());
+                          QFile::remove(fileInfo.absoluteFilePath());
+                      } else {
+                          utils::markFileAsFromWeb(fileInfo.absoluteFilePath());
+                          nhlog::ui()->debug("Wrote: {}",
+                                             fileInfo.absoluteFilePath().toStdString());
+                      }
                   } else
                       nhlog::ui()->debug("Failed to write: {}",
                                          fileInfo.absoluteFilePath().toStdString());
@@ -433,7 +444,12 @@ MxcImageProvider::download(const QString &id,
             QFileInfo fileInfo(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
                                  "/media_cache",
                                fileName);
-            media_files::ensurePrivateDirectory(fileInfo.absolutePath());
+            if (!media_files::ensurePrivateDirectory(fileInfo.absolutePath())) {
+                nhlog::net()->warn("Failed to prepare private media cache directory {}",
+                                   fileInfo.absolutePath().toStdString());
+                then(id, QSize{}, QImage{}, QString{});
+                return;
+            }
             QFile f(fileInfo.absoluteFilePath());
 
             if (fileInfo.exists() && f.open(QIODevice::ReadOnly)) {
@@ -514,9 +530,15 @@ MxcImageProvider::download(const QString &id,
                               if (f.write(res.data(), res.size()) ==
                                   static_cast<qint64>(res.size())) {
                                   f.close();
-                                  media_files::restrictFilePermissions(fileInfo.absoluteFilePath());
-                                  utils::markFileAsFromWeb(fileInfo.absoluteFilePath());
-                                  cachePath = fileInfo.absoluteFilePath();
+                                  if (!media_files::restrictFilePermissions(
+                                        fileInfo.absoluteFilePath())) {
+                                      nhlog::net()->warn("Failed to restrict permissions on {}",
+                                                         fileInfo.absoluteFilePath().toStdString());
+                                      QFile::remove(fileInfo.absoluteFilePath());
+                                  } else {
+                                      utils::markFileAsFromWeb(fileInfo.absoluteFilePath());
+                                      cachePath = fileInfo.absoluteFilePath();
+                                  }
                               } else {
                                   nhlog::net()->warn("Failed to write {}",
                                                      fileInfo.absoluteFilePath().toStdString());
@@ -549,7 +571,13 @@ MxcImageProvider::download(const QString &id,
                           return;
                       }
                       f.close();
-                      media_files::restrictFilePermissions(fileInfo.absoluteFilePath());
+                      if (!media_files::restrictFilePermissions(fileInfo.absoluteFilePath())) {
+                          nhlog::net()->warn("Failed to restrict permissions on {}",
+                                             fileInfo.absoluteFilePath().toStdString());
+                          QFile::remove(fileInfo.absoluteFilePath());
+                          then(id, QSize(), {}, QLatin1String(""));
+                          return;
+                      }
                       utils::markFileAsFromWeb(fileInfo.absoluteFilePath());
 
                       QImage image =

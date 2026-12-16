@@ -12,6 +12,8 @@
 #include <QStringView>
 #include <QVector>
 
+#include "MediaUrlUtils.h"
+
 namespace {
 bool
 isAsciiAlpha(QChar c)
@@ -261,11 +263,14 @@ bool
 normalizeMxcSrc(QString value, QString &out)
 {
     const auto trimmed = QStringView(value).trimmed();
-    if (!trimmed.startsWith(QLatin1StringView("mxc://")) || trimmed.size() <= 6 ||
-        containsControlOrWhitespace(trimmed))
+    if (trimmed.isEmpty() || containsControlOrWhitespace(trimmed))
         return false;
 
-    out = trimmed.toString();
+    const auto uri = trimmed.toString();
+    if (!media_url::isValidMxcUri(uri))
+        return false;
+
+    out = uri;
     return true;
 }
 

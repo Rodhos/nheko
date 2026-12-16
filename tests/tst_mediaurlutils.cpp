@@ -44,6 +44,14 @@ MediaUrlUtilsTest::validMxcUri_data()
     QTest::newRow("valid-port") << QStringLiteral("mxc://example.org:8448/abc123") << true;
     QTest::newRow("valid-ipv6") << QStringLiteral("mxc://[2001:db8::1]:8448/abc123") << true;
     QTest::newRow("valid-chars") << QStringLiteral("mxc://example.org/a-b_c.d~e") << true;
+    QTest::newRow("dot-media-id") << QStringLiteral("mxc://example.org/.") << false;
+    QTest::newRow("dotdot-media-id") << QStringLiteral("mxc://example.org/..") << false;
+    QTest::newRow("long-server") << QStringLiteral("mxc://") + QString(256, QLatin1Char('a')) +
+                                         QStringLiteral("/abc123")
+                                << false;
+    QTest::newRow("long-media-id") << QStringLiteral("mxc://example.org/") +
+                                          QString(256, QLatin1Char('a'))
+                                   << false;
     QTest::newRow("with-query") << QStringLiteral("mxc://example.org/abc123?foo=bar") << false;
     QTest::newRow("with-fragment") << QStringLiteral("mxc://example.org/abc123#frag") << false;
     QTest::newRow("extra-slash") << QStringLiteral("mxc://example.org/abc123/extra") << false;
@@ -104,6 +112,13 @@ MediaUrlUtilsTest::toImageUrl_data()
     QTest::newRow("height") << QStringLiteral("mxc://example.org/abc123")
                             << QStringLiteral("?height=100")
                             << QStringLiteral("image://MxcImage/example.org/abc123?height=100");
+    QTest::newRow("height-max") << QStringLiteral("mxc://example.org/abc123")
+                                << QStringLiteral("?height=2048")
+                                << QStringLiteral("image://MxcImage/example.org/abc123?height=2048");
+    QTest::newRow("height-too-large") << QStringLiteral("mxc://example.org/abc123")
+                                      << QStringLiteral("?height=2049") << QString();
+    QTest::newRow("height-huge") << QStringLiteral("mxc://example.org/abc123")
+                                 << QStringLiteral("?height=999999") << QString();
     QTest::newRow("combined") << QStringLiteral("mxc://example.org/abc123")
                               << QStringLiteral("?scale&retry=1&enc=AAAA")
                               << QStringLiteral(
@@ -179,6 +194,11 @@ MediaUrlUtilsTest::parseImageProviderId()
     QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc?scale#frag")).has_value());
     QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc/extra")).has_value());
     QVERIFY(!media_url::parseImageProviderId(QStringLiteral("mxc://example.org/abc?height=1")).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc?foo=bar")).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc?height=999999")).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc?scale=x")).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/.")).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/..")).has_value());
 }
 
 void

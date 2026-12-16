@@ -56,6 +56,7 @@ add_test(NAME tst_mediaurlutils COMMAND tst_mediaurlutils)
 add_executable(tst_htmlsanitizer
     tst_htmlsanitizer.cpp
     ${CMAKE_SOURCE_DIR}/src/HtmlSanitizer.cpp
+    ${CMAKE_SOURCE_DIR}/src/MediaUrlUtils.cpp
 )
 
 set_target_properties(tst_htmlsanitizer PROPERTIES AUTOMOC ON)
