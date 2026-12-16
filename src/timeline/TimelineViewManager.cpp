@@ -28,6 +28,7 @@
 #include "Logging.h"
 #include "MainWindow.h"
 #include "MatrixClient.h"
+#include "MediaFileUtils.h"
 #include "MediaFilenameUtils.h"
 #include "MediaUrlUtils.h"
 #include "MemberList.h"
@@ -358,34 +359,33 @@ TimelineViewManager::saveMedia(QString mxcUrl)
 
     const auto url = mxcUrl.toStdString();
 
-    http::client()->download(url,
-                             [filename, url](const std::string &data,
-                                             const std::string &,
-                                             const std::string &,
-                                             mtx::http::RequestErr err) {
-                                 if (err) {
-                                     nhlog::net()->warn("failed to retrieve image {}: {} {}",
-                                                        url,
-                                                        err->matrix_error.error,
-                                                        static_cast<int>(err->status_code));
-                                     return;
-                                 }
+    http::client()->download(
+      url,
+      [filename, url](const std::string &data,
+                      const std::string &,
+                      const std::string &,
+                      mtx::http::RequestErr err) {
+          if (err) {
+              nhlog::net()->warn("failed to retrieve image {}: {} {}",
+                                 url,
+                                 err->matrix_error.error,
+                                 static_cast<int>(err->status_code));
+              return;
+          }
 
-                                 try {
-                                     QFile file(filename);
+          try {
+              const QByteArray bytes(data.data(), static_cast<qsizetype>(data.size()));
+              if (!media_files::writePrivateFile(filename, bytes)) {
+                  nhlog::ui()->warn("Error while saving file to: {}", filename.toStdString());
+                  return;
+              }
+              utils::markFileAsFromWeb(filename);
 
-                                     if (!file.open(QIODevice::WriteOnly))
-                                         return;
-
-                                     file.write(QByteArray(data.data(), (int)data.size()));
-                                     file.close();
-                                     utils::markFileAsFromWeb(filename);
-
-                                     return;
-                                 } catch (const std::exception &e) {
-                                     nhlog::ui()->warn("Error while saving file to: {}", e.what());
-                                 }
-                             });
+              return;
+          } catch (const std::exception &e) {
+              nhlog::ui()->warn("Error while saving file to: {}", e.what());
+          }
+      });
 }
 
 void
@@ -584,8 +584,12 @@ TimelineViewManager::forwardMessageToRoom(mtx::events::collections::TimelineEven
                   return;
 
               try {
-                  auto data =
-                    mtx::crypto::to_string(mtx::crypto::decrypt_file(res, encryptionInfo.value()));
+                  const auto plain = media_files::decryptMedia(res, &encryptionInfo.value());
+                  if (!plain) {
+                      nhlog::net()->warn("Failed to decrypt media while forwarding");
+                      return;
+                  }
+                  const std::string data(plain->constData(), static_cast<size_t>(plain->size()));
 
                   http::client()->upload(
                     data,

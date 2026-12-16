@@ -74,16 +74,15 @@ MxcAnimatedImage::startDownload()
 
     const QString suffix = media_filename::safeCacheSuffix(mimeType);
 
-    const auto url  = mxcUrl.toStdString();
-    const auto name = parsedMxc->server + u'/' + parsedMxc->mediaId;
+    const auto url      = mxcUrl.toStdString();
+    const auto cacheDir = media_files::mediaCacheDirectory(
+      QStandardPaths::writableLocation(QStandardPaths::CacheLocation), QStringLiteral("media"));
     const auto encryptionSuffix =
       media_files::encryptionCacheSuffix(encryptionInfo ? &*encryptionInfo : nullptr);
-    QFileInfo filename(QStringLiteral("%1/media_cache/media/%2%3.%4")
-                         .arg(QStandardPaths::writableLocation(QStandardPaths::CacheLocation),
-                              QString::fromUtf8(name.toUtf8().toBase64(
-                                QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)),
-                              encryptionSuffix,
-                              suffix));
+    QFileInfo filename(
+      cacheDir,
+      QStringLiteral("%1%2.%3").arg(
+        media_files::mxcCacheKey(parsedMxc->server, parsedMxc->mediaId), encryptionSuffix, suffix));
     if (QDir::cleanPath(filename.filePath()) != filename.filePath()) {
         nhlog::net()->warn("mxcUrl '{}' is not safe, not downloading file", url);
         return;
@@ -100,25 +99,18 @@ MxcAnimatedImage::startDownload()
 
     auto decodeData =
       [encryptionInfo](const QByteArray &ba, QByteArray &plain, QSize &naturalSize) -> bool {
-        try {
-            if (encryptionInfo) {
-                std::string temp(ba.constData(), ba.size());
-                temp =
-                  mtx::crypto::to_string(mtx::crypto::decrypt_file(temp, encryptionInfo.value()));
-                plain = QByteArray(temp.data(), static_cast<int>(temp.size()));
-            } else {
-                plain = ba;
-            }
-
-            QBuffer localBuffer(&plain);
-            localBuffer.open(QIODevice::ReadOnly);
-            QImageReader reader(&localBuffer);
-            naturalSize = reader.size();
-            return true;
-        } catch (const std::exception &e) {
-            nhlog::net()->error("Failed to setup animated image buffer: {}", e.what());
+        auto decrypted = media_files::decryptMedia(ba, encryptionInfo ? &*encryptionInfo : nullptr);
+        if (!decrypted) {
+            nhlog::net()->error("Failed to setup animated image buffer");
             return false;
         }
+        plain = std::move(*decrypted);
+
+        QBuffer localBuffer(&plain);
+        localBuffer.open(QIODevice::ReadOnly);
+        QImageReader reader(&localBuffer);
+        naturalSize = reader.size();
+        return true;
     };
 
     auto playData = [self, requestedEventId, mimeType](QByteArray data, QSize naturalSize) {
@@ -158,18 +150,16 @@ MxcAnimatedImage::startDownload()
                            })();
     };
 
-    if (filename.isReadable()) {
-        QFile f(filename.filePath());
-        if (f.open(QIODevice::ReadOnly)) {
+    if (filename.exists()) {
+        if (const auto raw = media_files::readPrivateFile(filename.filePath())) {
             QByteArray plain;
             QSize naturalSize;
-            if (decodeData(f.readAll(), plain, naturalSize)) {
+            if (decodeData(*raw, plain, naturalSize)) {
                 playData(std::move(plain), naturalSize);
                 return;
             }
-            f.close();
-            QFile::remove(filename.filePath());
         }
+        QFile::remove(filename.filePath());
     }
 
     http::client()->download(
@@ -187,7 +177,7 @@ MxcAnimatedImage::startDownload()
           }
 
           try {
-              QByteArray raw(data.data(), static_cast<int>(data.size()));
+              const QByteArray raw(data.data(), static_cast<qsizetype>(data.size()));
               QByteArray plain;
               QSize naturalSize;
               if (!decodeData(raw, plain, naturalSize)) {
@@ -195,24 +185,11 @@ MxcAnimatedImage::startDownload()
                   return;
               }
 
-              QFile file(filename.filePath());
-              if (file.open(QIODevice::WriteOnly)) {
-                  if (file.write(raw) != static_cast<qint64>(raw.size())) {
-                      nhlog::net()->warn("Failed to write {}", filename.filePath().toStdString());
-                      file.close();
-                      QFile::remove(filename.filePath());
-                  } else {
-                      file.close();
-                      if (!media_files::restrictFilePermissions(filename.filePath())) {
-                          nhlog::net()->warn("Failed to restrict permissions on {}",
-                                             filename.filePath().toStdString());
-                          QFile::remove(filename.filePath());
-                      }
-                  }
+              if (media_files::writePrivateFile(filename.filePath(), raw)) {
+                  utils::markFileAsFromWeb(filename.filePath());
               } else {
-                  nhlog::net()->warn("Failed to write {}: {}",
-                                     filename.filePath().toStdString(),
-                                     file.errorString().toStdString());
+                  nhlog::net()->warn("Failed to write {}", filename.filePath().toStdString());
+                  QFile::remove(filename.filePath());
               }
 
               playData(std::move(plain), naturalSize);

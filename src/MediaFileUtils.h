@@ -7,6 +7,9 @@
 #include <QByteArray>
 #include <QString>
 
+#include <optional>
+#include <string>
+
 namespace mtx::crypto {
 struct EncryptedFile;
 }
@@ -15,6 +18,14 @@ namespace media_files {
 //! Create (once per process) and return a private directory for decrypted media.
 QString
 privateTempDirectory();
+
+//! Return the media cache directory, optionally with a subdirectory such as "media".
+QString
+mediaCacheDirectory(const QString &cacheLocation, const QString &subdirectory = {});
+
+//! Return a stable, path-safe cache key for an MXC server/media id pair.
+QString
+mxcCacheKey(const QString &server, const QString &mediaId);
 
 //! Create path if needed and restrict it to the current user (0700).
 bool
@@ -27,6 +38,21 @@ restrictFilePermissions(const QString &path);
 //! Atomically write data with owner-only permissions.
 bool
 writePrivateFile(const QString &path, const QByteArray &data);
+
+//! Read a regular, non-symlink file.
+std::optional<QByteArray>
+readPrivateFile(const QString &path);
+
+//! Decrypt Matrix attachment bytes, or return a copy for unencrypted content.
+//! Returns std::nullopt if decryption or validation fails.
+std::optional<QByteArray>
+decryptMedia(const QByteArray &data, const mtx::crypto::EncryptedFile *encryptionInfo);
+std::optional<QByteArray>
+decryptMedia(const std::string &data, const mtx::crypto::EncryptedFile *encryptionInfo);
+
+//! Read and decrypt/validate a cached media file.
+std::optional<QByteArray>
+readMediaCacheFile(const QString &path, const mtx::crypto::EncryptedFile *encryptionInfo);
 
 //! Remove decrypted media cached by older versions directly in media_cache/.
 void
