@@ -35,7 +35,9 @@ ensurePrivateDirectory(const QString &path);
 bool
 restrictFilePermissions(const QString &path);
 
-//! Atomically write data with owner-only permissions.
+//! Atomically write data with owner-only permissions. The temporary file is
+//! restricted before any data is written; the parent directory should already
+//! be private (0700).
 bool
 writePrivateFile(const QString &path, const QByteArray &data);
 

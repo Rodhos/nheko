@@ -227,7 +227,9 @@ parseMatrixUri(QString uri);
 void
 markFileAsFromWeb(const QString &file);
 
-//! Restrict the settings directory (0700) and settings file (0600) to the current user.
+//! Harden file-backed settings: restrict the settings file (0600) when it is a real
+//! file, and the directory (0700) only when it is the application's AppConfigLocation
+//! or a subdirectory of it. Native registry settings on Windows are ignored.
 void
 secureSettingsPermissions(QSettings *settings);
 
