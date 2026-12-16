@@ -91,18 +91,21 @@ MxcMediaProxy::startDownload(bool onlyCached)
     auto encryptionInfo = mtx::accessors::file(*event);
 
     // If the message is a link to a non mxcUrl, don't download it
-    if (!media_url::isValidMxcUri(mxcUrl)) {
+    const auto parsedMxc = media_url::parseMxcUri(mxcUrl);
+    if (!parsedMxc)
         return;
-    }
 
     const QString suffix = media_filename::safeCacheSuffix(mimeType);
 
-    const auto url  = mxcUrl.toStdString();
-    const auto name = QString(mxcUrl).remove(QStringLiteral("mxc://"));
-    QFileInfo filename(QStringLiteral("%1/media_cache/media/%2.%3")
+    const auto url              = mxcUrl.toStdString();
+    const auto name             = parsedMxc->server + u'/' + parsedMxc->mediaId;
+    const auto encryptionSuffix = media_files::encryptionCacheSuffix(
+      encryptionInfo ? &*encryptionInfo : nullptr);
+    QFileInfo filename(QStringLiteral("%1/media_cache/media/%2%3.%4")
                          .arg(QStandardPaths::writableLocation(QStandardPaths::CacheLocation),
                               QString::fromUtf8(name.toUtf8().toBase64(
                                 QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)),
+                              encryptionSuffix,
                               suffix));
     if (QDir::cleanPath(filename.filePath()) != filename.filePath()) {
         nhlog::net()->warn("mxcUrl '{}' is not safe, not downloading file", url);

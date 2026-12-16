@@ -36,7 +36,7 @@ set_target_properties(tst_mediafileutils PROPERTIES AUTOMOC ON)
 
 target_include_directories(tst_mediafileutils PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
-target_link_libraries(tst_mediafileutils PRIVATE Qt6::Core Qt6::Test)
+target_link_libraries(tst_mediafileutils PRIVATE Qt6::Core Qt6::Test MatrixClient::MatrixClient)
 
 add_test(NAME tst_mediafileutils COMMAND tst_mediafileutils)
 

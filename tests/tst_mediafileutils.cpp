@@ -10,6 +10,8 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
+#include <mtx/common.hpp>
+
 #include "MediaFileUtils.h"
 
 namespace {
@@ -36,6 +38,22 @@ hasOnlyOwnerPermissions(const QString &path, bool directory)
         return false;
     return directory ? permissions.testFlag(QFileDevice::ExeOwner) : true;
 }
+
+mtx::crypto::EncryptedFile
+makeEncryptionInfo()
+{
+    mtx::crypto::EncryptedFile info;
+    info.url              = "mxc://example.org/abc123";
+    info.v                = "v2";
+    info.key.kty          = "oct";
+    info.key.alg          = "A256CTR";
+    info.key.k            = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    info.key.key_ops      = {"encrypt", "decrypt"};
+    info.key.ext          = true;
+    info.iv               = "AAAAAAAAAAAAAAAAAAAAAA";
+    info.hashes["sha256"] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    return info;
+}
 }
 
 class MediaFileUtilsTest : public QObject
@@ -47,6 +65,7 @@ private slots:
     void writePrivateFile();
     void writePrivateFileRejectsInvalidPath();
     void cleanupLegacyMediaCache();
+    void encryptionCacheSuffix();
 };
 
 void
@@ -127,6 +146,37 @@ MediaFileUtilsTest::cleanupLegacyMediaCache()
     QVERIFY(QFile::exists(thumbnail));
     QVERIFY(QFile::exists(encrypted));
     QVERIFY(QFile::exists(media));
+}
+
+void
+MediaFileUtilsTest::encryptionCacheSuffix()
+{
+    QCOMPARE(media_files::encryptionCacheSuffix(nullptr), QString());
+
+    const auto base   = makeEncryptionInfo();
+    const auto suffix = media_files::encryptionCacheSuffix(&base);
+    QVERIFY(suffix.startsWith(QStringLiteral("_enc_")));
+    QCOMPARE(media_files::encryptionCacheSuffix(&base), suffix);
+
+    auto changed = base;
+    changed.url  = "mxc://example.org/other";
+    QVERIFY(media_files::encryptionCacheSuffix(&changed) != suffix);
+
+    changed = base;
+    changed.v = "v1";
+    QVERIFY(media_files::encryptionCacheSuffix(&changed) != suffix);
+
+    changed = base;
+    changed.key.k = QString(43, QLatin1Char('B')).toStdString();
+    QVERIFY(media_files::encryptionCacheSuffix(&changed) != suffix);
+
+    changed = base;
+    changed.iv = QString(22, QLatin1Char('B')).toStdString();
+    QVERIFY(media_files::encryptionCacheSuffix(&changed) != suffix);
+
+    changed = base;
+    changed.hashes["sha256"] = QString(43, QLatin1Char('B')).toStdString();
+    QVERIFY(media_files::encryptionCacheSuffix(&changed) != suffix);
 }
 
 int

@@ -11,7 +11,6 @@
 
 #include <QByteArray>
 #include <QCache>
-#include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
 #include <QPainter>
@@ -43,32 +42,6 @@ toEncryptedFile(const media_url::ImageEncryption &info)
     file.iv               = info.iv.toStdString();
     file.hashes["sha256"] = info.hash.toStdString();
     return file;
-}
-
-QString
-encryptionCacheSuffix(const std::optional<mtx::crypto::EncryptedFile> &encryptionInfo)
-{
-    if (!encryptionInfo)
-        return {};
-
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    auto add = [&hash](const std::string &value) {
-        hash.addData(QByteArray::fromRawData(value.data(), static_cast<int>(value.size())));
-        hash.addData(QByteArray(1, '\0'));
-    };
-
-    add(encryptionInfo->url);
-    add(encryptionInfo->v);
-    add(encryptionInfo->key.kty);
-    add(encryptionInfo->key.alg);
-    add(encryptionInfo->key.k);
-    add(encryptionInfo->iv);
-    for (const auto &[algorithm, digest] : encryptionInfo->hashes) {
-        add(algorithm);
-        add(digest);
-    }
-
-    return QStringLiteral("_enc_") + QString::fromLatin1(hash.result().toHex());
 }
 
 QString
@@ -454,7 +427,8 @@ MxcImageProvider::download(const QString &id,
                                  .arg(QString::fromUtf8(id.toUtf8().toBase64(
                                    QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)))
                                  .arg(radius)
-                                 .arg(encryptionCacheSuffix(encryptionInfo));
+                                 .arg(media_files::encryptionCacheSuffix(
+                                   encryptionInfo ? &*encryptionInfo : nullptr));
 
             QFileInfo fileInfo(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
                                  "/media_cache",

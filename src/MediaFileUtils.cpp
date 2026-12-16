@@ -4,6 +4,7 @@
 
 #include "MediaFileUtils.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -11,6 +12,8 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtGlobal>
+
+#include <mtx/common.hpp>
 
 namespace media_files {
 QString
@@ -105,5 +108,40 @@ cleanupLegacyMediaCache(const QString &cacheLocation)
         if (file.fileName().contains(QLatin1Char('.')))
             QFile::remove(file.absoluteFilePath());
     }
+}
+
+QString
+encryptionCacheSuffix(const mtx::crypto::EncryptedFile *encryptionInfo)
+{
+    if (!encryptionInfo)
+        return {};
+
+    QByteArray canonical;
+    canonical.append("encrypted\n");
+    auto append = [&canonical](QByteArrayView name, const std::string &value) {
+        canonical.append(name);
+        canonical.append('=');
+        canonical.append(QByteArray::number(static_cast<qulonglong>(value.size())));
+        canonical.append(':');
+        canonical.append(value.data(), static_cast<qsizetype>(value.size()));
+        canonical.append('\n');
+    };
+
+    append("url", encryptionInfo->url);
+    append("v", encryptionInfo->v);
+    append("kty", encryptionInfo->key.kty);
+    append("alg", encryptionInfo->key.alg);
+    append("k", encryptionInfo->key.k);
+    append("iv", encryptionInfo->iv);
+    for (const auto &keyOp : encryptionInfo->key.key_ops)
+        append("key_op", keyOp);
+    append("ext", encryptionInfo->key.ext ? "1" : "0");
+    for (const auto &[algorithm, digest] : encryptionInfo->hashes) {
+        append("hash_alg", algorithm);
+        append("hash", digest);
+    }
+
+    const auto digest = QCryptographicHash::hash(canonical, QCryptographicHash::Sha256);
+    return QStringLiteral("_enc_") + QString::fromLatin1(digest.toHex());
 }
 }
