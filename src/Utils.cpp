@@ -25,6 +25,7 @@
 #include <QRandomGenerator64>
 #include <QScreen>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QStringBuilder>
 #include <QTextBoundaryFinder>
 #include <QTextDocument>
@@ -2154,18 +2155,66 @@ utils::markFileAsFromWeb(const QString &path [[maybe_unused]])
 #endif
 }
 
+namespace {
+bool
+isAppOwnedConfigDirectory(const QFileInfo &dirInfo)
+{
+    if (!dirInfo.exists() || !dirInfo.isDir())
+        return false;
+
+    const auto appConfig = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+    if (appConfig.isEmpty())
+        return false;
+
+    const QFileInfo appConfigInfo(appConfig);
+    if (!appConfigInfo.exists() || !appConfigInfo.isDir())
+        return false;
+
+    const auto canonicalAppConfig = appConfigInfo.canonicalFilePath();
+    const auto canonicalDir       = dirInfo.canonicalFilePath();
+    if (canonicalAppConfig.isEmpty() || canonicalDir.isEmpty())
+        return false;
+
+    const auto normalizedAppConfig = QDir::fromNativeSeparators(canonicalAppConfig);
+    const auto normalizedDir       = QDir::fromNativeSeparators(canonicalDir);
+    if (normalizedAppConfig == QDir::rootPath())
+        return false;
+    if (normalizedDir == normalizedAppConfig)
+        return true;
+
+    const auto prefix = normalizedAppConfig.endsWith(QLatin1Char('/'))
+                          ? normalizedAppConfig
+                          : normalizedAppConfig + QLatin1Char('/');
+    return normalizedDir.startsWith(prefix);
+}
+}
+
 void
 utils::secureSettingsPermissions(QSettings *settings)
 {
     if (!settings)
         return;
 
-    const QFileInfo fileInfo(settings->fileName());
+#ifdef Q_OS_WIN
+    // NativeFormat uses the registry on Windows.
+    if (settings->format() == QSettings::NativeFormat)
+        return;
+#endif
+
+    const auto fileName = settings->fileName();
+    if (fileName.isEmpty())
+        return;
+
+    const QFileInfo fileInfo(fileName);
     const QFileInfo dirInfo(fileInfo.absolutePath());
-    if (dirInfo.exists() && !media_files::ensurePrivateDirectory(dirInfo.absoluteFilePath()))
+
+    if (isAppOwnedConfigDirectory(dirInfo) &&
+        !media_files::ensurePrivateDirectory(dirInfo.absoluteFilePath()))
         qWarning() << "Failed to set permissions on settings directory"
                    << dirInfo.absoluteFilePath();
-    if (fileInfo.exists() && !media_files::restrictFilePermissions(fileInfo.absoluteFilePath()))
+
+    if (fileInfo.exists() && fileInfo.isFile() && !fileInfo.isSymLink() &&
+        !media_files::restrictFilePermissions(fileInfo.absoluteFilePath()))
         qWarning() << "Failed to set permissions on settings file" << fileInfo.absoluteFilePath();
 }
 

@@ -87,11 +87,20 @@ restrictFilePermissions(const QString &path)
 bool
 writePrivateFile(const QString &path, const QByteArray &data)
 {
+    constexpr auto privatePermissions = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         qWarning() << "Failed to open" << path << "for writing:" << file.errorString();
         return false;
     }
+
+    // Restrict the temporary file before writing any content to it.
+    if (!file.setPermissions(privatePermissions)) {
+        qWarning() << "Failed to set permissions on temporary file for" << path;
+        file.cancelWriting();
+        return false;
+    }
+
     if (file.write(data) != data.size()) {
         qWarning() << "Error while saving file to:" << path;
         file.cancelWriting();
@@ -99,9 +108,10 @@ writePrivateFile(const QString &path, const QByteArray &data)
     }
     if (!file.commit()) {
         qWarning() << "Failed to save file" << path << ":" << file.errorString();
+        file.cancelWriting();
         return false;
     }
-    if (!QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
+    if (!QFile::setPermissions(path, privatePermissions)) {
         qWarning() << "Failed to set permissions on" << path;
         QFile::remove(path);
         return false;
