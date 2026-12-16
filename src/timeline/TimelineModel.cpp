@@ -1504,7 +1504,7 @@ TimelineModel::readEvent(const std::string &id)
           if (err) {
               nhlog::net()->warn("failed to read_event ({}, {})", roomId, newId);
 
-              ChatPage::instance()->callFunctionOnGuiThread([self, newId, oldId] {
+              utils::runOnGuiThread([self, newId, oldId] {
                   if (self && self->currentReadId.toStdString() == newId)
                       self->currentReadId = oldId;
               });
@@ -2272,7 +2272,7 @@ TimelineModel::copyMedia(const QString &eventId) const
 
               // Qt uses COM for clipboard management on windows and our HTTP threads do not
               // initialize it, so run in the event loop
-              QTimer::singleShot(0, ChatPage::instance(), [clipContents] {
+              utils::runOnGuiThread([clipContents] {
                   QGuiApplication::clipboard()->setMimeData(clipContents);
               });
 

@@ -20,6 +20,7 @@
 #include <QGuiApplication>
 #include <QImageReader>
 #include <QMetaObject>
+#include <QPointer>
 #include <QProcessEnvironment>
 #include <QRandomGenerator64>
 #include <QScreen>
@@ -1671,6 +1672,7 @@ utils::updateSpaceVias()
 
     struct ApplySpaceUpdatesState
     {
+        QPointer<ChatPage> page;
         std::vector<mtx::events::StateEvent<mtx::events::state::space::Child>> childrenToUpdate;
         std::vector<mtx::events::StateEvent<mtx::events::state::space::Parent>> parentsToUpdate;
 
@@ -1688,15 +1690,16 @@ utils::updateSpaceVias()
                       const auto &child_ = state->childrenToUpdate.back();
                       if (e) {
                           if (e->status_code == 429 && e->matrix_error.retry_after.count() != 0) {
-                              ChatPage::instance()->callFunctionOnGuiThread(
-                                [state    = std::move(state),
-                                 interval = e->matrix_error.retry_after]() {
-                                    QTimer::singleShot(interval * 3,
-                                                       ChatPage::instance(),
-                                                       [self = std::move(state)]() mutable {
-                                                           next(std::move(self));
-                                                       });
-                                });
+                              utils::runOnGuiThread([state    = std::move(state),
+                                                     interval = e->matrix_error.retry_after]() {
+                                  auto page = state->page;
+                                  if (!page)
+                                      return;
+                                  QTimer::singleShot(
+                                    interval * 3, page, [self = std::move(state)]() mutable {
+                                        next(std::move(self));
+                                    });
+                              });
                               return;
                           }
 
@@ -1723,15 +1726,16 @@ utils::updateSpaceVias()
                       const auto &parent_ = state->parentsToUpdate.back();
                       if (e) {
                           if (e->status_code == 429 && e->matrix_error.retry_after.count() != 0) {
-                              ChatPage::instance()->callFunctionOnGuiThread(
-                                [state    = std::move(state),
-                                 interval = e->matrix_error.retry_after]() {
-                                    QTimer::singleShot(interval * 3,
-                                                       ChatPage::instance(),
-                                                       [self = std::move(state)]() mutable {
-                                                           next(std::move(self));
-                                                       });
-                                });
+                              utils::runOnGuiThread([state    = std::move(state),
+                                                     interval = e->matrix_error.retry_after]() {
+                                  auto page = state->page;
+                                  if (!page)
+                                      return;
+                                  QTimer::singleShot(
+                                    interval * 3, page, [self = std::move(state)]() mutable {
+                                        next(std::move(self));
+                                    });
+                              });
                               return;
                           }
 
@@ -1750,7 +1754,8 @@ utils::updateSpaceVias()
         }
     };
 
-    auto asus = std::make_shared<ApplySpaceUpdatesState>();
+    auto asus  = std::make_shared<ApplySpaceUpdatesState>();
+    asus->page = ChatPage::instance();
 
     for (const auto &[roomid, info] : rooms.toStdMap()) {
         if (!info.is_space)
@@ -1869,6 +1874,7 @@ utils::removeExpiredEvents()
 
     struct ApplyEventExpiration
     {
+        QPointer<ChatPage> page;
         std::optional<ExpType> globalExpiry;
         std::vector<std::string> roomsToUpdate;
         std::string filter;
@@ -1903,16 +1909,17 @@ utils::removeExpiredEvents()
                                                    mtx::http::RequestErr e) mutable {
                       if (e) {
                           if (e->status_code == 429 && e->matrix_error.retry_after.count() != 0) {
-                              ChatPage::instance()->callFunctionOnGuiThread(
-                                [state    = std::move(state),
-                                 interval = e->matrix_error.retry_after]() {
-                                    // triple interval to allow other traffic as well
-                                    QTimer::singleShot(interval * 3,
-                                                       ChatPage::instance(),
-                                                       [self = std::move(state)]() mutable {
-                                                           next(std::move(self));
-                                                       });
-                                });
+                              utils::runOnGuiThread([state    = std::move(state),
+                                                     interval = e->matrix_error.retry_after]() {
+                                  auto page = state->page;
+                                  if (!page)
+                                      return;
+                                  // triple interval to allow other traffic as well
+                                  QTimer::singleShot(
+                                    interval * 3, page, [self = std::move(state)]() mutable {
+                                        next(std::move(self));
+                                    });
+                              });
                               return;
                           } else {
                               nhlog::net()->error("Failed to redact event {} in {}: {}",
@@ -2086,7 +2093,8 @@ utils::removeExpiredEvents()
         }
     };
 
-    auto asus = std::make_shared<ApplyEventExpiration>();
+    auto asus  = std::make_shared<ApplyEventExpiration>();
+    asus->page = ChatPage::instance();
 
     nlohmann::json filter;
     filter["timeline"]["senders"]   = nlohmann::json::array({us});

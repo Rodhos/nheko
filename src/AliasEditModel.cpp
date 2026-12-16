@@ -4,6 +4,7 @@
 
 #include "AliasEditModel.h"
 
+#include <QPointer>
 #include <QSharedPointer>
 
 #include <set>
@@ -14,6 +15,7 @@
 #include "ChatPage.h"
 #include "Logging.h"
 #include "MatrixClient.h"
+#include "Utils.h"
 #include "timeline/Permissions.h"
 #include "timeline/TimelineModel.h"
 
@@ -57,7 +59,9 @@ AliasEditingModel::fetchPublishedAliases()
             &AliasEditingModel::updatePublishedAliases);
     http::client()->list_room_aliases(
       room_id, [job](const mtx::responses::Aliases &aliasesFetched, mtx::http::RequestErr) {
-          emit job->advertizedAliasesFetched(std::move(aliasesFetched.aliases));
+          utils::runOnGuiThread([job, aliases = aliasesFetched.aliases] {
+              emit job->advertizedAliasesFetched(aliases);
+          });
       });
 }
 
@@ -69,8 +73,10 @@ AliasEditingModel::fetchAliasesStatus(const std::string &alias)
       job.data(), &FetchPublishedAliasesJob::aliasFetched, this, &AliasEditingModel::updateAlias);
     http::client()->resolve_room_alias(
       alias, [job, alias](const mtx::responses::RoomId &roomIdFetched, mtx::http::RequestErr e) {
-          if (!e)
-              emit job->aliasFetched(alias, std::move(roomIdFetched.room_id));
+          utils::runOnGuiThread([job, alias, roomIdFetched, e] {
+              if (!e)
+                  emit job->aliasFetched(alias, roomIdFetched.room_id);
+          });
       });
 }
 
@@ -119,16 +125,20 @@ AliasEditingModel::deleteAlias(int row)
     aliases.remove(row);
     endRemoveRows();
 
-    if (alias.published)
-        http::client()->delete_room_alias(alias.alias, [alias](mtx::http::RequestErr e) {
-            if (e) {
+    if (alias.published) {
+        QPointer<ChatPage> page = ChatPage::instance();
+        http::client()->delete_room_alias(alias.alias, [alias, page](mtx::http::RequestErr e) {
+            utils::runOnGuiThread([alias, page, e] {
+                if (!page || !e)
+                    return;
+
                 nhlog::net()->error("Failed to delete {}: {}", alias.alias, *e);
-                ChatPage::instance()->showNotification(
-                  tr("Failed to unpublish alias %1: %2")
-                    .arg(QString::fromStdString(alias.alias),
-                         QString::fromStdString(e->matrix_error.error)));
-            }
+                page->showNotification(tr("Failed to unpublish alias %1: %2")
+                                         .arg(QString::fromStdString(alias.alias),
+                                              QString::fromStdString(e->matrix_error.error)));
+            });
         });
+    }
 
     if (aliasEvent.alias == alias.alias)
         aliasEvent.alias.clear();
@@ -165,19 +175,22 @@ AliasEditingModel::addAlias(QString newAlias)
     auto job = QSharedPointer<FetchPublishedAliasesJob>::create();
     connect(
       job.data(), &FetchPublishedAliasesJob::aliasFetched, this, &AliasEditingModel::updateAlias);
-    auto room = room_id;
+    auto room               = room_id;
+    QPointer<ChatPage> page = ChatPage::instance();
     http::client()->add_room_alias(
-      aliasStr, room_id, [job, aliasStr, room](mtx::http::RequestErr e) {
-          if (e) {
-              nhlog::net()->error("Failed to publish {}: {}", aliasStr, *e);
-              ChatPage::instance()->showNotification(
-                tr("Failed to unpublish alias %1: %2")
-                  .arg(QString::fromStdString(aliasStr),
-                       QString::fromStdString(e->matrix_error.error)));
-              emit job->aliasFetched(aliasStr, "");
-          } else {
-              emit job->aliasFetched(aliasStr, room);
-          }
+      aliasStr, room_id, [job, aliasStr, room, page](mtx::http::RequestErr e) {
+          utils::runOnGuiThread([job, aliasStr, room, page, e] {
+              if (e) {
+                  nhlog::net()->error("Failed to publish {}: {}", aliasStr, *e);
+                  if (page)
+                      page->showNotification(tr("Failed to unpublish alias %1: %2")
+                                               .arg(QString::fromStdString(aliasStr),
+                                                    QString::fromStdString(e->matrix_error.error)));
+                  emit job->aliasFetched(aliasStr, "");
+              } else {
+                  emit job->aliasFetched(aliasStr, room);
+              }
+          });
       });
 }
 
@@ -224,34 +237,42 @@ AliasEditingModel::togglePublish(int row)
     auto job = QSharedPointer<FetchPublishedAliasesJob>::create();
     connect(
       job.data(), &FetchPublishedAliasesJob::aliasFetched, this, &AliasEditingModel::updateAlias);
-    auto room = room_id;
+    auto room               = room_id;
+    QPointer<ChatPage> page = ChatPage::instance();
     if (!aliases[row].published)
         http::client()->add_room_alias(
-          aliasStr, room_id, [job, aliasStr, room](mtx::http::RequestErr e) {
-              if (e) {
-                  nhlog::net()->error("Failed to publish {}: {}", aliasStr, *e);
-                  ChatPage::instance()->showNotification(
-                    tr("Failed to unpublish alias %1: %2")
-                      .arg(QString::fromStdString(aliasStr),
-                           QString::fromStdString(e->matrix_error.error)));
-                  emit job->aliasFetched(aliasStr, "");
-              } else {
-                  emit job->aliasFetched(aliasStr, room);
-              }
+          aliasStr, room_id, [job, aliasStr, room, page](mtx::http::RequestErr e) {
+              utils::runOnGuiThread([job, aliasStr, room, page, e] {
+                  if (e) {
+                      nhlog::net()->error("Failed to publish {}: {}", aliasStr, *e);
+                      if (page)
+                          page->showNotification(
+                            tr("Failed to unpublish alias %1: %2")
+                              .arg(QString::fromStdString(aliasStr),
+                                   QString::fromStdString(e->matrix_error.error)));
+                      emit job->aliasFetched(aliasStr, "");
+                  } else {
+                      emit job->aliasFetched(aliasStr, room);
+                  }
+              });
           });
     else
-        http::client()->delete_room_alias(aliasStr, [job, aliasStr, room](mtx::http::RequestErr e) {
-            if (e) {
-                nhlog::net()->error("Failed to unpublish {}: {}", aliasStr, *e);
-                ChatPage::instance()->showNotification(
-                  tr("Failed to unpublish alias %1: %2")
-                    .arg(QString::fromStdString(aliasStr),
-                         QString::fromStdString(e->matrix_error.error)));
-                emit job->aliasFetched(aliasStr, room);
-            } else {
-                emit job->aliasFetched(aliasStr, "");
-            }
-        });
+        http::client()->delete_room_alias(
+          aliasStr, [job, aliasStr, room, page](mtx::http::RequestErr e) {
+              utils::runOnGuiThread([job, aliasStr, room, page, e] {
+                  if (e) {
+                      nhlog::net()->error("Failed to unpublish {}: {}", aliasStr, *e);
+                      if (page)
+                          page->showNotification(
+                            tr("Failed to unpublish alias %1: %2")
+                              .arg(QString::fromStdString(aliasStr),
+                                   QString::fromStdString(e->matrix_error.error)));
+                      emit job->aliasFetched(aliasStr, room);
+                  } else {
+                      emit job->aliasFetched(aliasStr, "");
+                  }
+              });
+          });
 }
 
 void
@@ -323,14 +344,17 @@ AliasEditingModel::commit()
     if (!canSendStateEvent)
         return;
 
+    QPointer<ChatPage> page = ChatPage::instance();
     http::client()->send_state_event(
-      room_id, aliasEvent, [](const mtx::responses::EventId &, mtx::http::RequestErr e) {
-          if (e) {
+      room_id, aliasEvent, [page](const mtx::responses::EventId &, mtx::http::RequestErr e) {
+          utils::runOnGuiThread([page, e] {
+              if (!page || !e)
+                  return;
+
               nhlog::net()->error("Failed to send Alias event: {}", *e);
-              ChatPage::instance()->showNotification(
-                tr("Failed to update aliases: %1")
-                  .arg(QString::fromStdString(e->matrix_error.error)));
-          }
+              page->showNotification(tr("Failed to update aliases: %1")
+                                       .arg(QString::fromStdString(e->matrix_error.error)));
+          });
       });
 }
 
