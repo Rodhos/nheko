@@ -31,24 +31,21 @@ resolve(QString avatarUrl, int size, QObject *receiver, AvatarCallback callback)
         return;
     }
 
-    MxcImageProvider::download(
-      avatarUrl.remove(QStringLiteral("mxc://")),
-      QSize(size, size),
-      [callback, cacheKey, recv = QPointer<QObject>(receiver)](
-        QString, QSize, QImage img, QString) {
-          utils::runOnGuiThread([callback, cacheKey, recv, img = std::move(img)] {
-              if (!recv)
-                  return;
+    MxcImageProvider::download(avatarUrl.remove(QStringLiteral("mxc://")),
+                               QSize(size, size),
+                               [callback, cacheKey, recv = QPointer<QObject>(receiver)](
+                                 QString, QSize, QImage img, QString) {
+                                   utils::onGuiThread(
+                                     recv, [callback, cacheKey, img = std::move(img)](QObject *) {
+                                         QPixmap pm;
+                                         if (!img.isNull())
+                                             pm = QPixmap::fromImage(std::move(img));
 
-              QPixmap pm;
-              if (!img.isNull())
-                  pm = QPixmap::fromImage(std::move(img));
-
-              if (!pm.isNull())
-                  avatar_cache.insert(cacheKey, pm);
-              callback(pm);
-          });
-      });
+                                         if (!pm.isNull())
+                                             avatar_cache.insert(cacheKey, pm);
+                                         callback(pm);
+                                     })();
+                               });
 }
 
 void

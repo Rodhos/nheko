@@ -7,9 +7,14 @@
 #include <CacheStructs.h>
 #include <QDateTime>
 #include <QPixmap>
+#include <QPointer>
 #include <QSize>
 #include <functional>
+#include <memory>
 #include <mtx/events.hpp>
+#include <tuple>
+#include <type_traits>
+#include <utility>
 
 namespace mtx::events::collections {
 struct TimelineEvents;
@@ -226,7 +231,45 @@ markFileAsFromWeb(const QString &file);
 void
 secureSettingsPermissions(QSettings *settings);
 
+namespace detail {
+//! Posts a task to the GUI thread or runs it immediately when already there.
+void
+runOnGuiThreadImpl(std::function<void()> f);
+}
+
 //! Runs f in the GUI thread. Safe to call from any thread.
 void
 runOnGuiThread(std::function<void()> f);
+
+//! Wraps a callback so it runs in the GUI thread with a live context object.
+//! The callback receives the context as first argument and is skipped if the context was destroyed.
+template<typename T, typename F>
+auto
+onGuiThread(QPointer<T> context, F &&f)
+{
+    using Callback = std::decay_t<F>;
+    auto callback  = std::make_shared<Callback>(std::forward<F>(f));
+
+    return [context, callback](auto &&...args) {
+        auto task =
+          [context, callback, args = std::make_tuple(std::forward<decltype(args)>(args)...)]() {
+              if (!context)
+                  return;
+              std::apply(
+                [&](auto &...unpacked) {
+                    std::invoke(*callback, context.data(), std::move(unpacked)...);
+                },
+                args);
+          };
+        detail::runOnGuiThreadImpl(std::move(task));
+    };
+}
+
+//! Convenience overload for callbacks registered from the owning object's thread.
+template<typename T, typename F>
+auto
+onGuiThread(T *context, F &&f)
+{
+    return onGuiThread(QPointer<T>(context), std::forward<F>(f));
+}
 }

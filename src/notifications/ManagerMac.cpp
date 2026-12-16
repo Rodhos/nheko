@@ -110,25 +110,13 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
                messageInfo,
                playSound](QString, QSize, QImage, QString imgPath) {
                   auto body = formatNotification(notification);
-                  utils::runOnGuiThread([self,
-                                         room_name,
-                                         room_id,
-                                         event_id,
-                                         messageInfo,
-                                         body,
-                                         imgPath,
-                                         playSound] {
-                      if (!self)
-                          return;
-
-                      self->objCxxPostNotification(room_name,
-                                                   room_id,
-                                                   event_id,
-                                                   messageInfo,
-                                                   body,
-                                                   imgPath,
-                                                   playSound);
-                  });
+                  utils::onGuiThread(
+                    self,
+                    [room_name, room_id, event_id, messageInfo, body, imgPath, playSound](
+                      NotificationsManager *self) {
+                        self->objCxxPostNotification(
+                          room_name, room_id, event_id, messageInfo, body, imgPath, playSound);
+                    })();
               },
               true,
               0,

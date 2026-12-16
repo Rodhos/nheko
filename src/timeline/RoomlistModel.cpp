@@ -6,7 +6,6 @@
 
 #include <QClipboard>
 #include <QGuiApplication>
-#include <QPointer>
 
 #include "Cache.h"
 #include "Cache_p.h"
@@ -428,36 +427,34 @@ RoomlistModel::fetchPreviews(QString roomid_, const std::string &from)
     nhlog::net()->info("Feching previews for children of {}", roomid);
     http::client()->get_hierarchy(
       roomid,
-      [self = QPointer<RoomlistModel>(this), roomid, roomid_](
-        const mtx::responses::HierarchyRooms &h, mtx::http::RequestErr err) {
-          if (err) {
-              nhlog::net()->error("Failed to fetch previews for children of {}: {}", roomid, *err);
-              return;
-          }
+      utils::onGuiThread(
+        this,
+        [roomid, roomid_](
+          RoomlistModel *self, const mtx::responses::HierarchyRooms &h, mtx::http::RequestErr err) {
+            if (err) {
+                nhlog::net()->error(
+                  "Failed to fetch previews for children of {}: {}", roomid, *err);
+                return;
+            }
 
-          nhlog::net()->info("Feched previews for children of {}: {}", roomid, h.rooms.size());
+            nhlog::net()->info("Feched previews for children of {}: {}", roomid, h.rooms.size());
 
-          utils::runOnGuiThread([self, roomid_, h] {
-              if (!self)
-                  return;
+            for (const auto &e : h.rooms) {
+                RoomInfo info{};
+                info.name         = e.name;
+                info.is_space     = e.room_type == mtx::events::state::room_type::space;
+                info.avatar_url   = e.avatar_url;
+                info.topic        = e.topic;
+                info.guest_access = e.guest_can_join;
+                info.join_rule    = e.join_rule;
+                info.member_count = e.num_joined_members;
 
-              for (const auto &e : h.rooms) {
-                  RoomInfo info{};
-                  info.name         = e.name;
-                  info.is_space     = e.room_type == mtx::events::state::room_type::space;
-                  info.avatar_url   = e.avatar_url;
-                  info.topic        = e.topic;
-                  info.guest_access = e.guest_can_join;
-                  info.join_rule    = e.join_rule;
-                  info.member_count = e.num_joined_members;
+                emit self->fetchedPreview(QString::fromStdString(e.room_id), info);
+            }
 
-                  emit self->fetchedPreview(QString::fromStdString(e.room_id), info);
-              }
-
-              if (!h.next_batch.empty())
-                  self->fetchPreviews(roomid_, h.next_batch);
-          });
-      },
+            if (!h.next_batch.empty())
+                self->fetchPreviews(roomid_, h.next_batch);
+        }),
       from,
       50,
       1,

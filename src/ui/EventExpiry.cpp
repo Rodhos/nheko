@@ -46,29 +46,18 @@ void
 EventExpiry::save()
 {
     QPointer<MainWindow> window = MainWindow::instance();
+    auto onResult = utils::onGuiThread(window, [](MainWindow *window, mtx::http::RequestErr e) {
+        if (!e)
+            return;
+
+        nhlog::net()->error("Failed to set hidden events: {}", *e);
+        window->showNotification(
+          tr("Failed to set hidden events: %1").arg(QString::fromStdString(e->matrix_error.error)));
+    });
     if (roomid_.isEmpty())
-        http::client()->put_account_data(event, [window](mtx::http::RequestErr e) {
-            utils::runOnGuiThread([window, e] {
-                if (!window || !e)
-                    return;
-
-                nhlog::net()->error("Failed to set hidden events: {}", *e);
-                window->showNotification(tr("Failed to set hidden events: %1")
-                                           .arg(QString::fromStdString(e->matrix_error.error)));
-            });
-        });
+        http::client()->put_account_data(event, onResult);
     else
-        http::client()->put_room_account_data(
-          roomid_.toStdString(), event, [window](mtx::http::RequestErr e) {
-              utils::runOnGuiThread([window, e] {
-                  if (!window || !e)
-                      return;
-
-                  nhlog::net()->error("Failed to set hidden events: {}", *e);
-                  window->showNotification(tr("Failed to set hidden events: %1")
-                                             .arg(QString::fromStdString(e->matrix_error.error)));
-              });
-          });
+        http::client()->put_room_account_data(roomid_.toStdString(), event, onResult);
 }
 
 int

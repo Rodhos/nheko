@@ -346,8 +346,7 @@ TimelineViewManager::saveMedia(QString mxcUrl)
         return;
     }
 
-    const QString safeFilename =
-      media_filename::safeImageFilename(mxcUrl.split(u'/').constLast());
+    const QString safeFilename = media_filename::safeImageFilename(mxcUrl.split(u'/').constLast());
     const QString downloadsFolder =
       QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
     const QString openLocation = QDir(downloadsFolder).filePath(safeFilename);
@@ -602,33 +601,31 @@ TimelineViewManager::forwardMessageToRoom(mtx::events::collections::TimelineEven
                             return;
                         }
 
-                        utils::runOnGuiThread([self, roomId, ev, url = res.content_uri] {
-                            if (!self)
-                                return;
+                        utils::onGuiThread(
+                          self, [roomId, ev, url = res.content_uri](TimelineViewManager *self) {
+                              std::visit(
+                                [self, roomId, url](auto ev) {
+                                    using namespace mtx::events;
+                                    if constexpr (EventType::RoomMessage ==
+                                                    message_content_to_type<decltype(ev.content)> ||
+                                                  EventType::Sticker ==
+                                                    message_content_to_type<decltype(ev.content)>) {
+                                        if constexpr (messageWithFileAndUrl(ev)) {
+                                            ev.content.relations.relations.clear();
+                                            ev.content.file.reset();
+                                            ev.content.url = url;
+                                        }
 
-                            std::visit(
-                              [self, roomId, url](auto ev) {
-                                  using namespace mtx::events;
-                                  if constexpr (EventType::RoomMessage ==
-                                                  message_content_to_type<decltype(ev.content)> ||
-                                                EventType::Sticker ==
-                                                  message_content_to_type<decltype(ev.content)>) {
-                                      if constexpr (messageWithFileAndUrl(ev)) {
-                                          ev.content.relations.relations.clear();
-                                          ev.content.file.reset();
-                                          ev.content.url = url;
-                                      }
-
-                                      if (auto room = self->rooms_->getRoomById(roomId)) {
-                                          removeReplyFallback(ev);
-                                          ev.content.relations.relations.clear();
-                                          room->sendMessageEvent(
-                                            ev.content, mtx::events::EventType::RoomMessage);
-                                      }
-                                  }
-                              },
-                              ev);
-                        });
+                                        if (auto room = self->rooms_->getRoomById(roomId)) {
+                                            removeReplyFallback(ev);
+                                            ev.content.relations.relations.clear();
+                                            room->sendMessageEvent(
+                                              ev.content, mtx::events::EventType::RoomMessage);
+                                        }
+                                    }
+                                },
+                                ev);
+                          })();
                     });
               } catch (const std::exception &e) {
                   nhlog::net()->error("Exception while forwarding media: {}", e.what());

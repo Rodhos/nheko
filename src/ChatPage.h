@@ -167,8 +167,6 @@ signals:
                        bool promptForConfirmation = true);
     void newOnlineKeyBackupAvailable();
 
-    void callFunctionOnGuiThread(std::function<void()>);
-
 private slots:
     void logout();
     void removeRoom(const QString &room_id);

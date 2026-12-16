@@ -7,7 +7,6 @@
 #include <algorithm>
 
 #include <QInputDialog>
-#include <QPointer>
 
 #include <mtx/requests.hpp>
 #include <mtx/responses/common.hpp>
@@ -26,131 +25,123 @@ UIA::instance()
 mtx::http::UIAHandler
 UIA::genericHandler(QString context)
 {
-    return mtx::http::UIAHandler([self = QPointer<UIA>(this), context](
-                                   const mtx::http::UIAHandler &h,
-                                   const mtx::user_interactive::Unauthorized &u) {
-        utils::runOnGuiThread([self, h, u, context]() {
-            if (!self)
-                return;
+    return mtx::http::UIAHandler(utils::onGuiThread(
+      this,
+      [context](
+        UIA *self, const mtx::http::UIAHandler &h, const mtx::user_interactive::Unauthorized &u) {
+          self->currentHandler = h;
+          self->currentStatus  = u;
+          self->title_         = context;
+          emit self->titleChanged();
 
-            self->currentHandler = h;
-            self->currentStatus  = u;
-            self->title_         = context;
-            emit self->titleChanged();
+          std::vector<mtx::user_interactive::Flow> flows = u.flows;
 
-            std::vector<mtx::user_interactive::Flow> flows = u.flows;
+          nhlog::ui()->info("Completed stages: {}", u.completed.size());
 
-            nhlog::ui()->info("Completed stages: {}", u.completed.size());
+          if (!u.completed.empty()) {
+              // Get rid of all flows which don't start with the sequence of
+              // stages that have already been completed.
+              flows.erase(std::remove_if(flows.begin(),
+                                         flows.end(),
+                                         [completed_stages = u.completed](auto flow) {
+                                             if (completed_stages.size() > flow.stages.size())
+                                                 return true;
+                                             for (size_t f = 0; f < completed_stages.size(); f++)
+                                                 if (completed_stages[f] != flow.stages[f])
+                                                     return true;
+                                             return false;
+                                         }),
+                          flows.end());
+          }
 
-            if (!u.completed.empty()) {
-                // Get rid of all flows which don't start with the sequence of
-                // stages that have already been completed.
-                flows.erase(std::remove_if(flows.begin(),
-                                           flows.end(),
-                                           [completed_stages = u.completed](auto flow) {
-                                               if (completed_stages.size() > flow.stages.size())
-                                                   return true;
-                                               for (size_t f = 0; f < completed_stages.size(); f++)
-                                                   if (completed_stages[f] != flow.stages[f])
-                                                       return true;
-                                               return false;
-                                           }),
-                            flows.end());
-            }
+          if (flows.empty()) {
+              nhlog::ui()->error("No available registration flows!");
+              emit self->error(tr("No available registration flows!"));
+              return;
+          }
 
-            if (flows.empty()) {
-                nhlog::ui()->error("No available registration flows!");
-                emit self->error(tr("No available registration flows!"));
-                return;
-            }
+          // sort flows with known stages first
+          std::sort(flows.begin(),
+                    flows.end(),
+                    [](const mtx::user_interactive::Flow &a, const mtx::user_interactive::Flow &b) {
+                        auto calcWeight = [](const mtx::user_interactive::Flow &f) {
+                            using namespace mtx::user_interactive::auth_types;
+                            const static std::map<std::string_view, int> weights{
+                              {mtx::user_interactive::auth_types::password, 0},
+                              {mtx::user_interactive::auth_types::email_identity, 0},
+                              {mtx::user_interactive::auth_types::msisdn, 0},
+                              {mtx::user_interactive::auth_types::dummy, 0},
+                              {mtx::user_interactive::auth_types::registration_token, 0},
+                              // recaptcha is known, but we'd like to avoid it, because it calls out
+                              // to the browser
+                              {mtx::user_interactive::auth_types::recaptcha, 1},
+                            };
+                            int weight = 0;
+                            for (const auto &s : f.stages) {
+                                if (!weights.count(s))
+                                    weight += 3;
+                                else
+                                    weight += weights.at(s);
+                            }
+                            return weight;
+                        };
 
-            // sort flows with known stages first
-            std::sort(
-              flows.begin(),
-              flows.end(),
-              [](const mtx::user_interactive::Flow &a, const mtx::user_interactive::Flow &b) {
-                  auto calcWeight = [](const mtx::user_interactive::Flow &f) {
-                      using namespace mtx::user_interactive::auth_types;
-                      const static std::map<std::string_view, int> weights{
-                        {mtx::user_interactive::auth_types::password, 0},
-                        {mtx::user_interactive::auth_types::email_identity, 0},
-                        {mtx::user_interactive::auth_types::msisdn, 0},
-                        {mtx::user_interactive::auth_types::dummy, 0},
-                        {mtx::user_interactive::auth_types::registration_token, 0},
-                        // recaptcha is known, but we'd like to avoid it, because it calls out to
-                        // the browser
-                        {mtx::user_interactive::auth_types::recaptcha, 1},
-                      };
-                      int weight = 0;
-                      for (const auto &s : f.stages) {
-                          if (!weights.count(s))
-                              weight += 3;
-                          else
-                              weight += weights.at(s);
-                      }
-                      return weight;
-                  };
+                        return calcWeight(a) < calcWeight(b);
+                    });
 
-                  return calcWeight(a) < calcWeight(b);
+          auto current_stage = flows.front().stages.at(u.completed.size());
+
+          if (current_stage == mtx::user_interactive::auth_types::password) {
+              emit self->password();
+          } else if (current_stage == mtx::user_interactive::auth_types::email_identity) {
+              emit self->email();
+          } else if (current_stage == mtx::user_interactive::auth_types::msisdn) {
+              emit self->phoneNumber();
+          } else if (current_stage == mtx::user_interactive::auth_types::recaptcha) {
+              auto captcha = new ReCaptcha(QString::fromStdString(u.session), context, nullptr);
+              QQmlEngine::setObjectOwnership(captcha, QQmlEngine::JavaScriptOwnership);
+              connect(captcha, &ReCaptcha::confirmation, self, [h, u]() {
+                  h.next(mtx::user_interactive::Auth{u.session,
+                                                     mtx::user_interactive::auth::Fallback{}});
               });
+              connect(captcha, &ReCaptcha::cancelled, self, [self]() {
+                  emit self->error(tr("Registration aborted"));
+              });
+              emit self->reCaptcha(captcha);
+          } else if (current_stage == mtx::user_interactive::auth_types::dummy) {
+              h.next(mtx::user_interactive::Auth{u.session, mtx::user_interactive::auth::Dummy{}});
 
-            auto current_stage = flows.front().stages.at(u.completed.size());
+          } else if (current_stage == mtx::user_interactive::auth_types::registration_token) {
+              bool ok;
+              QString token = QInputDialog::getText(nullptr,
+                                                    context,
+                                                    tr("Please enter a valid registration token."),
+                                                    QLineEdit::Normal,
+                                                    QString(),
+                                                    &ok);
 
-            if (current_stage == mtx::user_interactive::auth_types::password) {
-                emit self->password();
-            } else if (current_stage == mtx::user_interactive::auth_types::email_identity) {
-                emit self->email();
-            } else if (current_stage == mtx::user_interactive::auth_types::msisdn) {
-                emit self->phoneNumber();
-            } else if (current_stage == mtx::user_interactive::auth_types::recaptcha) {
-                auto captcha = new ReCaptcha(QString::fromStdString(u.session), context, nullptr);
-                QQmlEngine::setObjectOwnership(captcha, QQmlEngine::JavaScriptOwnership);
-                connect(captcha, &ReCaptcha::confirmation, self, [h, u]() {
-                    h.next(mtx::user_interactive::Auth{u.session,
-                                                       mtx::user_interactive::auth::Fallback{}});
-                });
-                connect(captcha, &ReCaptcha::cancelled, self, [self]() {
-                    emit self->error(tr("Registration aborted"));
-                });
-                emit self->reCaptcha(captcha);
-            } else if (current_stage == mtx::user_interactive::auth_types::dummy) {
-                h.next(
-                  mtx::user_interactive::Auth{u.session, mtx::user_interactive::auth::Dummy{}});
-
-            } else if (current_stage == mtx::user_interactive::auth_types::registration_token) {
-                bool ok;
-                QString token =
-                  QInputDialog::getText(nullptr,
-                                        context,
-                                        tr("Please enter a valid registration token."),
-                                        QLineEdit::Normal,
-                                        QString(),
-                                        &ok);
-
-                if (ok) {
-                    h.next(mtx::user_interactive::Auth{
-                      u.session,
-                      mtx::user_interactive::auth::RegistrationToken{token.toStdString()}});
-                } else {
-                    emit self->error(tr("Registration aborted"));
-                }
-            } else {
-                // use fallback
-                auto fallback = new FallbackAuth(QString::fromStdString(u.session),
-                                                 QString::fromStdString(current_stage),
-                                                 nullptr);
-                QQmlEngine::setObjectOwnership(fallback, QQmlEngine::JavaScriptOwnership);
-                connect(fallback, &FallbackAuth::confirmation, self, [h, u]() {
-                    h.next(mtx::user_interactive::Auth{u.session,
-                                                       mtx::user_interactive::auth::Fallback{}});
-                });
-                connect(fallback, &FallbackAuth::cancelled, self, [self]() {
-                    emit self->error(tr("Registration aborted"));
-                });
-                emit self->fallbackAuth(fallback);
-            }
-        });
-    });
+              if (ok) {
+                  h.next(mtx::user_interactive::Auth{
+                    u.session,
+                    mtx::user_interactive::auth::RegistrationToken{token.toStdString()}});
+              } else {
+                  emit self->error(tr("Registration aborted"));
+              }
+          } else {
+              // use fallback
+              auto fallback = new FallbackAuth(
+                QString::fromStdString(u.session), QString::fromStdString(current_stage), nullptr);
+              QQmlEngine::setObjectOwnership(fallback, QQmlEngine::JavaScriptOwnership);
+              connect(fallback, &FallbackAuth::confirmation, self, [h, u]() {
+                  h.next(mtx::user_interactive::Auth{u.session,
+                                                     mtx::user_interactive::auth::Fallback{}});
+              });
+              connect(fallback, &FallbackAuth::cancelled, self, [self]() {
+                  emit self->error(tr("Registration aborted"));
+              });
+              emit self->fallbackAuth(fallback);
+          }
+      }));
 }
 
 void
@@ -174,34 +165,29 @@ UIA::continueEmail(const QString &email)
     r.send_attempt                        = 0;
     http::client()->register_email_request_token(
       r,
-      [self = QPointer<UIA>(this)](const mtx::responses::RequestToken &token,
-                                   mtx::http::RequestErr e) {
-          utils::runOnGuiThread([self, token, e] {
-              if (!self)
-                  return;
+      utils::onGuiThread(
+        this, [](UIA *self, const mtx::responses::RequestToken &token, mtx::http::RequestErr e) {
+            if (!e) {
+                self->sid        = token.sid;
+                self->submit_url = token.submit_url;
+                self->email_     = true;
 
-              if (!e) {
-                  self->sid        = token.sid;
-                  self->submit_url = token.submit_url;
-                  self->email_     = true;
-
-                  if (self->submit_url.empty()) {
-                      nhlog::ui()->debug("Got no submit url.");
-                      emit self->confirm3pidToken();
-                  } else {
-                      nhlog::ui()->debug("Got submit url: {}", token.submit_url);
-                      emit self->prompt3pidToken();
-                  }
-              } else {
-                  nhlog::ui()->debug("Registering email failed! ({},{},{},{})",
-                                     e->status_code,
-                                     e->status_code,
-                                     e->parse_error,
-                                     e->matrix_error.error);
-                  emit self->error(QString::fromStdString(e->matrix_error.error));
-              }
-          });
-      });
+                if (self->submit_url.empty()) {
+                    nhlog::ui()->debug("Got no submit url.");
+                    emit self->confirm3pidToken();
+                } else {
+                    nhlog::ui()->debug("Got submit url: {}", token.submit_url);
+                    emit self->prompt3pidToken();
+                }
+            } else {
+                nhlog::ui()->debug("Registering email failed! ({},{},{},{})",
+                                   e->status_code,
+                                   e->status_code,
+                                   e->parse_error,
+                                   e->matrix_error.error);
+                emit self->error(QString::fromStdString(e->matrix_error.error));
+            }
+        }));
 }
 void
 UIA::continuePhoneNumber(const QString &countryCode, const QString &phoneNumber)
@@ -213,33 +199,28 @@ UIA::continuePhoneNumber(const QString &countryCode, const QString &phoneNumber)
     r.send_attempt                        = 0;
     http::client()->register_phone_request_token(
       r,
-      [self = QPointer<UIA>(this)](const mtx::responses::RequestToken &token,
-                                   mtx::http::RequestErr e) {
-          utils::runOnGuiThread([self, token, e] {
-              if (!self)
-                  return;
-
-              if (!e) {
-                  self->sid        = token.sid;
-                  self->submit_url = token.submit_url;
-                  self->email_     = false;
-                  if (self->submit_url.empty()) {
-                      nhlog::ui()->debug("Got no submit url.");
-                      emit self->confirm3pidToken();
-                  } else {
-                      nhlog::ui()->debug("Got submit url: {}", token.submit_url);
-                      emit self->prompt3pidToken();
-                  }
-              } else {
-                  nhlog::ui()->debug("Registering phone number failed! ({},{},{},{})",
-                                     e->status_code,
-                                     e->status_code,
-                                     e->parse_error,
-                                     e->matrix_error.error);
-                  emit self->error(QString::fromStdString(e->matrix_error.error));
-              }
-          });
-      });
+      utils::onGuiThread(
+        this, [](UIA *self, const mtx::responses::RequestToken &token, mtx::http::RequestErr e) {
+            if (!e) {
+                self->sid        = token.sid;
+                self->submit_url = token.submit_url;
+                self->email_     = false;
+                if (self->submit_url.empty()) {
+                    nhlog::ui()->debug("Got no submit url.");
+                    emit self->confirm3pidToken();
+                } else {
+                    nhlog::ui()->debug("Got submit url: {}", token.submit_url);
+                    emit self->prompt3pidToken();
+                }
+            } else {
+                nhlog::ui()->debug("Registering phone number failed! ({},{},{},{})",
+                                   e->status_code,
+                                   e->status_code,
+                                   e->parse_error,
+                                   e->matrix_error.error);
+                emit self->error(QString::fromStdString(e->matrix_error.error));
+            }
+        }));
 }
 
 void
@@ -271,49 +252,44 @@ UIA::submit3pidToken(const QString &token)
     http::client()->validate_submit_token(
       submit_url,
       t,
-      [self = QPointer<UIA>(this)](const mtx::responses::Success &success,
-                                   mtx::http::RequestErr e) {
-          utils::runOnGuiThread([self, success, e] {
-              if (!self)
-                  return;
+      utils::onGuiThread(
+        this, [](UIA *self, const mtx::responses::Success &success, mtx::http::RequestErr e) {
+            if (!e && success.success) {
+                mtx::user_interactive::auth::ThreePIDCred c{};
+                c.client_secret = self->client_secret;
+                c.sid           = self->sid;
 
-              if (!e && success.success) {
-                  mtx::user_interactive::auth::ThreePIDCred c{};
-                  c.client_secret = self->client_secret;
-                  c.sid           = self->sid;
+                nhlog::ui()->debug("Submit token success");
 
-                  nhlog::ui()->debug("Submit token success");
+                if (self->email_) {
+                    mtx::user_interactive::auth::EmailIdentity i{};
+                    i.threepidCred = c;
+                    self->currentHandler->next(
+                      mtx::user_interactive::Auth{self->currentStatus.session, i});
+                } else {
+                    mtx::user_interactive::auth::MSISDN i{};
+                    i.threepidCred = c;
+                    self->currentHandler->next(
+                      mtx::user_interactive::Auth{self->currentStatus.session, i});
+                }
+            } else {
+                if (e) {
+                    nhlog::ui()->debug("Submit token invalid! ({},{},{},{})",
+                                       e->status_code,
+                                       e->status_code,
+                                       e->parse_error,
+                                       e->matrix_error.error);
+                    emit self->error(QString::fromStdString(e->matrix_error.error));
+                } else {
+                    nhlog::ui()->debug("Submit token invalid!");
+                    emit self->error(tr("Invalid token"));
+                }
+            }
 
-                  if (self->email_) {
-                      mtx::user_interactive::auth::EmailIdentity i{};
-                      i.threepidCred = c;
-                      self->currentHandler->next(
-                        mtx::user_interactive::Auth{self->currentStatus.session, i});
-                  } else {
-                      mtx::user_interactive::auth::MSISDN i{};
-                      i.threepidCred = c;
-                      self->currentHandler->next(
-                        mtx::user_interactive::Auth{self->currentStatus.session, i});
-                  }
-              } else {
-                  if (e) {
-                      nhlog::ui()->debug("Submit token invalid! ({},{},{},{})",
-                                         e->status_code,
-                                         e->status_code,
-                                         e->parse_error,
-                                         e->matrix_error.error);
-                      emit self->error(QString::fromStdString(e->matrix_error.error));
-                  } else {
-                      nhlog::ui()->debug("Submit token invalid!");
-                      emit self->error(tr("Invalid token"));
-                  }
-              }
-
-              self->client_secret.clear();
-              self->sid.clear();
-              self->submit_url.clear();
-          });
-      });
+            self->client_secret.clear();
+            self->sid.clear();
+            self->submit_url.clear();
+        }));
 }
 
 #include "moc_UIA.cpp"

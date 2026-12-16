@@ -5,7 +5,6 @@
 #include "SelfVerificationStatus.h"
 
 #include <QApplication>
-#include <QPointer>
 
 #include <nlohmann/json.hpp>
 
@@ -142,96 +141,89 @@ SelfVerificationStatus::setupCrosssigning(bool useSSSS,
     http::client()->device_signing_upload(
       device_sign,
       UIA::instance()->genericHandler(tr("Encryption Setup")),
-      [self = QPointer<SelfVerificationStatus>(this), ssss, xsign_keys](
-        mtx::http::RequestErr e) {
-          utils::runOnGuiThread([self, ssss, xsign_keys, e] {
-              if (!self)
-                  return;
+      utils::onGuiThread(
+        this, [ssss, xsign_keys](SelfVerificationStatus *self, mtx::http::RequestErr e) {
+            if (e) {
+                nhlog::crypto()->critical("Failed to upload cross signing keys: {}",
+                                          e->matrix_error.error);
 
-              if (e) {
-                  nhlog::crypto()->critical("Failed to upload cross signing keys: {}",
-                                            e->matrix_error.error);
+                emit self->setupFailed(tr("Encryption setup failed: %1")
+                                         .arg(QString::fromStdString(e->matrix_error.error)));
+                return;
+            }
+            nhlog::crypto()->info("Crosssigning keys uploaded!");
 
-                  emit self->setupFailed(tr("Encryption setup failed: %1")
-                                           .arg(QString::fromStdString(e->matrix_error.error)));
-                  return;
-              }
-              nhlog::crypto()->info("Crosssigning keys uploaded!");
+            auto deviceKeys = cache::client()->userKeys(http::client()->user_id().to_string());
+            if (deviceKeys) {
+                auto myKey = deviceKeys->device_keys.at(http::client()->device_id());
+                if (myKey.user_id == http::client()->user_id().to_string() &&
+                    myKey.device_id == http::client()->device_id() &&
+                    myKey.keys["ed25519:" + http::client()->device_id()] ==
+                      olm::client()->identity_keys().ed25519 &&
+                    myKey.keys["curve25519:" + http::client()->device_id()] ==
+                      olm::client()->identity_keys().curve25519) {
+                    nlohmann::json j = myKey;
+                    j.erase("signatures");
+                    j.erase("unsigned");
 
-              auto deviceKeys = cache::client()->userKeys(http::client()->user_id().to_string());
-              if (deviceKeys) {
-                  auto myKey = deviceKeys->device_keys.at(http::client()->device_id());
-                  if (myKey.user_id == http::client()->user_id().to_string() &&
-                      myKey.device_id == http::client()->device_id() &&
-                      myKey.keys["ed25519:" + http::client()->device_id()] ==
-                        olm::client()->identity_keys().ed25519 &&
-                      myKey.keys["curve25519:" + http::client()->device_id()] ==
-                        olm::client()->identity_keys().curve25519) {
-                      nlohmann::json j = myKey;
-                      j.erase("signatures");
-                      j.erase("unsigned");
+                    auto ssk =
+                      mtx::crypto::PkSigning::from_seed(xsign_keys->private_self_signing_key);
+                    myKey.signatures[http::client()->user_id().to_string()]
+                                    ["ed25519:" + ssk.public_key()] = ssk.sign(j.dump());
+                    mtx::requests::KeySignaturesUpload req;
+                    req.signatures[http::client()->user_id().to_string()]
+                                  [http::client()->device_id()] = myKey;
 
-                      auto ssk =
-                        mtx::crypto::PkSigning::from_seed(xsign_keys->private_self_signing_key);
-                      myKey.signatures[http::client()->user_id().to_string()]
-                                      ["ed25519:" + ssk.public_key()] = ssk.sign(j.dump());
-                      mtx::requests::KeySignaturesUpload req;
-                      req.signatures[http::client()->user_id().to_string()]
-                                    [http::client()->device_id()] = myKey;
+                    http::client()->keys_signatures_upload(
+                      req,
+                      [](const mtx::responses::KeySignaturesUpload &res,
+                         mtx::http::RequestErr err) {
+                          if (err) {
+                              nhlog::net()->error("failed to upload signatures: {},{}",
+                                                  mtx::errors::to_string(err->matrix_error.errcode),
+                                                  static_cast<int>(err->status_code));
+                          }
 
-                      http::client()->keys_signatures_upload(
-                        req,
-                        [](const mtx::responses::KeySignaturesUpload &res,
-                           mtx::http::RequestErr err) {
-                            if (err) {
-                                nhlog::net()->error(
-                                  "failed to upload signatures: {},{}",
-                                  mtx::errors::to_string(err->matrix_error.errcode),
-                                  static_cast<int>(err->status_code));
-                            }
+                          // MSVC bug, error C3493: 'key_id' cannot be implicitly captured because
+                          // no default capture mode has been specified
+                          // for (const auto &[user_id, tmp] : res.errors)
+                          //    for (const auto &[key_id, e_] : tmp)
+                          //        nhlog::net()->error("signature error for user {} and key "
+                          //                            "id {}: {}, {}",
+                          //                            user_id,
+                          //                            key_id,
+                          //                            mtx::errors::to_string(e_.errcode),
+                          //                            e_.error);
+                          for (const auto &error : res.errors) {
+                              const auto &user_id = error.first;
+                              for (const auto &key_error : error.second) {
+                                  const auto &key_id = key_error.first;
+                                  const auto &e_     = key_error.second;
 
-                            // MSVC bug, error C3493: 'key_id' cannot be implicitly captured because
-                            // no default capture mode has been specified
-                            // for (const auto &[user_id, tmp] : res.errors)
-                            //    for (const auto &[key_id, e_] : tmp)
-                            //        nhlog::net()->error("signature error for user {} and key "
-                            //                            "id {}: {}, {}",
-                            //                            user_id,
-                            //                            key_id,
-                            //                            mtx::errors::to_string(e_.errcode),
-                            //                            e_.error);
-                            for (const auto &error : res.errors) {
-                                const auto &user_id = error.first;
-                                for (const auto &key_error : error.second) {
-                                    const auto &key_id = key_error.first;
-                                    const auto &e_     = key_error.second;
+                                  nhlog::net()->error("signature error for user {} and key "
+                                                      "id {}: {}, {}",
+                                                      user_id,
+                                                      key_id,
+                                                      mtx::errors::to_string(e_.errcode),
+                                                      e_.error);
+                              }
+                          }
+                      });
+                }
+            }
 
-                                    nhlog::net()->error("signature error for user {} and key "
-                                                        "id {}: {}, {}",
-                                                        user_id,
-                                                        key_id,
-                                                        mtx::errors::to_string(e_.errcode),
-                                                        e_.error);
-                                }
-                            }
-                        });
-                  }
-              }
+            if (ssss) {
+                auto k = QString::fromStdString(mtx::crypto::key_to_recoverykey(ssss->privateKey));
 
-              if (ssss) {
-                  auto k =
-                    QString::fromStdString(mtx::crypto::key_to_recoverykey(ssss->privateKey));
+                QString r;
+                for (int i = 0; i < k.size(); i += 4)
+                    r += k.mid(i, 4) + " ";
 
-                  QString r;
-                  for (int i = 0; i < k.size(); i += 4)
-                      r += k.mid(i, 4) + " ";
-
-                  emit self->showRecoveryKey(r.trimmed());
-              } else {
-                  emit self->setupCompleted();
-              }
-          });
-      });
+                emit self->showRecoveryKey(r.trimmed());
+            } else {
+                emit self->setupCompleted();
+            }
+        }));
 }
 
 void
@@ -336,17 +328,13 @@ SelfVerificationStatus::invalidate()
 
     http::client()->secret_storage_secret(
       secrets::cross_signing_self_signing,
-      [self = QPointer<SelfVerificationStatus>(this)](Secret secret, mtx::http::RequestErr err) {
-          utils::runOnGuiThread([self, secret, err] {
-              if (!self)
-                  return;
-
-              if (!err && !secret.encrypted.empty()) {
-                  self->hasSSSS_ = true;
-                  emit self->hasSSSSChanged();
-              }
-          });
-      });
+      utils::onGuiThread(
+        this, [](SelfVerificationStatus *self, Secret secret, mtx::http::RequestErr err) {
+            if (!err && !secret.encrypted.empty()) {
+                self->hasSSSS_ = true;
+                emit self->hasSSSSChanged();
+            }
+        }));
 
     auto verifStatus = cache::client()->verificationStatus(http::client()->user_id().to_string());
 
