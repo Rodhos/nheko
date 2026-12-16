@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QLatin1StringView>
 #include <QStringLiteral>
 #include <QStringView>
 #include <QUrlQuery>
@@ -17,6 +18,9 @@
 namespace {
 constexpr QLatin1String mxcPrefix("mxc://");
 constexpr qsizetype maxEncodedEncryptionSize = 4096;
+constexpr qsizetype maxServerNameLength      = 255;
+constexpr qsizetype maxMediaIdLength         = 255;
+constexpr int maxImageHeight                 = 2048;
 
 bool
 isAsciiAlphaNumeric(QChar c)
@@ -43,7 +47,7 @@ isValidPort(QStringView port)
 bool
 isValidServerName(QStringView server)
 {
-    if (server.isEmpty())
+    if (server.isEmpty() || server.size() > maxServerNameLength)
         return false;
 
     if (server.startsWith('[')) {
@@ -97,7 +101,8 @@ isValidServerName(QStringView server)
 bool
 isValidMediaId(QStringView mediaId)
 {
-    if (mediaId.isEmpty())
+    if (mediaId.isEmpty() || mediaId.size() > maxMediaIdLength ||
+        mediaId == QLatin1StringView(".") || mediaId == QLatin1StringView(".."))
         return false;
 
     for (const auto c : mediaId) {
@@ -172,7 +177,7 @@ isValidImageQuery(const QString &query)
                 return false;
         } else if (key == QLatin1String("height")) {
             int height = 0;
-            if (!parseNonNegativeInt(value, height) || height == 0)
+            if (!parseNonNegativeInt(value, height) || height == 0 || height > maxImageHeight)
                 return false;
         } else if (key == QLatin1String("enc")) {
             if (value.isEmpty() || value.size() > maxEncodedEncryptionSize ||
@@ -267,12 +272,8 @@ media_url::parseImageProviderId(QStringView id)
     const auto base      = separator == -1 ? id : id.left(separator);
     const auto query = separator == -1 ? QString() : id.mid(separator + 1).toString();
 
-    if (query.contains('#') || query.contains('?'))
+    if (!query.isEmpty() && !isValidImageQuery(QStringLiteral("?") + query))
         return std::nullopt;
-    for (const auto c : query) {
-        if (c.isSpace() || c.unicode() < 0x20 || c.unicode() == 0x7f)
-            return std::nullopt;
-    }
 
     const auto parsed = parseMxcUri(QStringLiteral("mxc://") + base.toString());
     if (!parsed)

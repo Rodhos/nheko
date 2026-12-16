@@ -90,9 +90,8 @@ rewriteMxcImageSources(QString text, const QString &query)
 
             const auto imageUrl =
               media_url::toImageUrl(QStringLiteral("mxc://") + match.captured(1), query);
-            if (imageUrl.isEmpty())
-                output += match.captured(0);
-            else
+            // Drop invalid mxc sources instead of leaving them for Qt's rich-text parser.
+            if (!imageUrl.isEmpty())
                 output += QStringLiteral("src=") + quote + imageUrl.toHtmlEscaped() + quote;
             last = match.capturedEnd();
         }
@@ -2337,12 +2336,11 @@ TimelineModel::cacheMedia(const QString &eventId,
     const QString cacheDir =
       QStringLiteral("%1/media_cache/encrypted")
         .arg(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
-    if (!QDir().mkpath(cacheDir)) {
-        nhlog::net()->warn("Failed to create media cache directory {}", cacheDir.toStdString());
+    if (!media_files::ensurePrivateDirectory(cacheDir)) {
+        nhlog::net()->warn("Failed to prepare private media cache directory {}",
+                           cacheDir.toStdString());
         return;
     }
-    QFile::setPermissions(cacheDir,
-                          QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
 
     const QString tempDir = media_files::privateTempDirectory();
     if (tempDir.isEmpty()) {

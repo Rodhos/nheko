@@ -89,7 +89,11 @@ MxcAnimatedImage::startDownload()
         return;
     }
 
-    media_files::ensurePrivateDirectory(filename.path());
+    if (!media_files::ensurePrivateDirectory(filename.path())) {
+        nhlog::net()->warn("Failed to prepare private media cache directory {}",
+                           filename.path().toStdString());
+        return;
+    }
 
     QPointer<MxcAnimatedImage> self = this;
     const QString requestedEventId  = eventId_;
@@ -198,8 +202,13 @@ MxcAnimatedImage::startDownload()
                                              QFile::remove(filename.filePath());
                                          } else {
                                              file.close();
-                                             media_files::restrictFilePermissions(
-                                               filename.filePath());
+                                             if (!media_files::restrictFilePermissions(
+                                                   filename.filePath())) {
+                                                 nhlog::net()->warn(
+                                                   "Failed to restrict permissions on {}",
+                                                   filename.filePath().toStdString());
+                                                 QFile::remove(filename.filePath());
+                                             }
                                          }
                                      } else {
                                          nhlog::net()->warn("Failed to write {}: {}",
