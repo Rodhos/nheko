@@ -270,9 +270,9 @@ media_url::parseImageProviderId(QStringView id)
 
     const auto separator = id.indexOf('?');
     const auto base      = separator == -1 ? id : id.left(separator);
-    const auto query = separator == -1 ? QString() : id.mid(separator + 1).toString();
+    const auto query     = separator == -1 ? QString() : id.mid(separator + 1).toString();
 
-    if (!query.isEmpty() && !isValidImageQuery(QStringLiteral("?") + query))
+    if (separator != -1 && !isValidImageQuery(QStringLiteral("?") + query))
         return std::nullopt;
 
     const auto parsed = parseMxcUri(QStringLiteral("mxc://") + base.toString());
