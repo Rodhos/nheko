@@ -19,7 +19,6 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImageReader>
-#include <QMetaObject>
 #include <QPointer>
 #include <QProcessEnvironment>
 #include <QRandomGenerator64>
@@ -29,7 +28,6 @@
 #include <QStringBuilder>
 #include <QTextBoundaryFinder>
 #include <QTextDocument>
-#include <QThread>
 #include <QTimer>
 #include <QWindow>
 #include <QXmlStreamReader>
@@ -2216,24 +2214,4 @@ utils::secureSettingsPermissions(QSettings *settings)
     if (fileInfo.exists() && fileInfo.isFile() && !fileInfo.isSymLink() &&
         !media_files::restrictFilePermissions(fileInfo.absoluteFilePath()))
         qWarning() << "Failed to set permissions on settings file" << fileInfo.absoluteFilePath();
-}
-
-void
-utils::detail::runOnGuiThreadImpl(std::function<void()> f)
-{
-    auto *app = QCoreApplication::instance();
-    if (!app || QThread::currentThread() == app->thread()) {
-        f();
-        return;
-    }
-
-    // The application object outlives all other QObjects, so posting to it
-    // stays safe even if the original receiver is destroyed in the meantime.
-    QMetaObject::invokeMethod(app, std::move(f), Qt::QueuedConnection);
-}
-
-void
-utils::runOnGuiThread(std::function<void()> f)
-{
-    detail::runOnGuiThreadImpl(std::move(f));
 }

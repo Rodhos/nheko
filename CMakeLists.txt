@@ -537,6 +537,7 @@ set(SRC_FILES
     src/MediaUrlUtils.h
     src/HtmlSanitizer.cpp
     src/HtmlSanitizer.h
+    src/GuiThread.cpp
     src/Utils.cpp
     src/Utils.h
 

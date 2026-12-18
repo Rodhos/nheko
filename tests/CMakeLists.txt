@@ -40,6 +40,19 @@ target_link_libraries(tst_mediafileutils PRIVATE Qt6::Core Qt6::Test MatrixClien
 
 add_test(NAME tst_mediafileutils COMMAND tst_mediafileutils)
 
+add_executable(tst_guithread
+    tst_guithread.cpp
+    ${CMAKE_SOURCE_DIR}/src/GuiThread.cpp
+)
+
+set_target_properties(tst_guithread PROPERTIES AUTOMOC ON)
+
+target_include_directories(tst_guithread PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
+target_link_libraries(tst_guithread PRIVATE Qt6::Core Qt6::Gui Qt6::Test MatrixClient::MatrixClient)
+
+add_test(NAME tst_guithread COMMAND tst_guithread)
+
 add_executable(tst_mediaurlutils
     tst_mediaurlutils.cpp
     ${CMAKE_SOURCE_DIR}/src/MediaUrlUtils.cpp
