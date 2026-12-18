@@ -14,7 +14,7 @@ Page {
     Layout.preferredHeight: 200
     clip: true
     padding: Nheko.paddingMedium
-    visible: room && room.input.uploads.length > 0
+    visible: room && room.input.uploads.count > 0
 
     background: Rectangle {
         color: palette.base
@@ -46,7 +46,8 @@ Page {
             }
             contentItem: ColumnLayout {
                 Image {
-                    property string typeStr: switch (modelData.mediaType) {
+                    property url uploadThumbnail: model.upload.thumbnail
+                    property string typeStr: switch (model.upload.mediaType) {
                     case MediaUpload.Video:
                         return "video-file";
                     case MediaUpload.Audio:
@@ -62,7 +63,7 @@ Page {
                     fillMode: Image.PreserveAspectFit
                     mipmap: true
                     smooth: true
-                    source: (modelData.thumbnail != "") ? modelData.thumbnail : ("image://colorimage/:/icons/icons/ui/" + typeStr + ".svg?" + palette.buttonText)
+                    source: uploadThumbnail != "" ? uploadThumbnail : ("image://colorimage/:/icons/icons/ui/" + typeStr + ".svg?" + palette.buttonText)
                     sourceSize.height: pane.availableHeight - namefield.height
                     sourceSize.width: pane.availableWidth
                 }
@@ -70,9 +71,9 @@ Page {
                     id: namefield
 
                     Layout.fillWidth: true
-                    text: modelData.filename
+                    text: model.upload.filename
 
-                    onTextEdited: modelData.filename = text
+                    onTextEdited: model.upload.filename = text
                 }
             }
         }
@@ -87,7 +88,7 @@ Page {
 
         Button {
             DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-            text: qsTr("Upload %n file(s)", "", (room ? room.input.uploads.length : 0))
+            text: qsTr("Upload %n file(s)", "", (room ? room.input.uploads.count : 0))
         }
     }
 }
