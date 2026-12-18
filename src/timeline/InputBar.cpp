@@ -4,19 +4,25 @@
 
 #include "InputBar.h"
 
+#include <algorithm>
+
 #include <QBuffer>
 #include <QClipboard>
 #include <QDropEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QGuiApplication>
+#include <QImageReader>
 #include <QInputMethod>
 #include <QMediaMetaData>
 #include <QMediaPlayer>
 #include <QMimeData>
 #include <QMimeDatabase>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTextBoundaryFinder>
+#include <QThreadPool>
 #include <QVideoFrame>
 #include <QVideoSink>
 
@@ -43,6 +49,32 @@
 #include "blurhash.hpp"
 
 static constexpr size_t INPUT_HISTORY_SIZE = 10;
+
+static QString
+encodeBlurhash(QImage image)
+{
+    if (image.isNull() || image.width() <= 0 || image.height() <= 0)
+        return {};
+
+    if (image.height() > 200 && image.width() > 360)
+        image = image.scaled(360, 200, Qt::KeepAspectRatioByExpanding);
+
+    const QImage rgb = image.convertToFormat(QImage::Format_RGB888);
+    if (rgb.isNull())
+        return {};
+
+    const int width  = rgb.width();
+    const int height = rgb.height();
+    std::vector<unsigned char> pixels(static_cast<size_t>(width) * height * 3);
+    for (int y = 0; y < height; ++y) {
+        const auto *line = rgb.constScanLine(y);
+        std::copy_n(line,
+                    static_cast<size_t>(width) * 3,
+                    pixels.data() + static_cast<size_t>(y) * width * 3);
+    }
+
+    return QString::fromStdString(blurhash::encode(pixels.data(), width, height, 4, 3));
+}
 
 std::string
 threadFallbackEventId(const std::string &room_id, const std::string &thread_id)
@@ -72,12 +104,87 @@ MediaUpload::thumbnailDataUrl() const
     if (thumbnail_.isNull())
         return {};
 
-    QByteArray byteArray;
-    QBuffer buffer(&byteArray);
-    buffer.open(QIODevice::WriteOnly);
-    thumbnail_.save(&buffer, "PNG");
-    QString base64 = QString::fromUtf8(byteArray.toBase64());
-    return QStringLiteral("data:image/png;base64,") + base64;
+    if (thumbnailPng_.isEmpty()) {
+        QBuffer buffer(&thumbnailPng_);
+        buffer.open(QIODevice::WriteOnly);
+        thumbnail_.save(&buffer, "PNG");
+    }
+
+    if (thumbnailUrlData_.isEmpty()) {
+        QString base64 = QString::fromUtf8(thumbnailPng_.toBase64());
+        thumbnailUrlData_ = QUrl(QStringLiteral("data:image/png;base64,") + base64);
+    }
+
+    return thumbnailUrlData_;
+}
+
+UploadListModel::UploadListModel(QObject *parent)
+  : QAbstractListModel(parent)
+{
+}
+
+int
+UploadListModel::rowCount(const QModelIndex &parent) const
+{
+    if (parent.isValid())
+        return 0;
+    return static_cast<int>(uploads_.size());
+}
+
+QVariant
+UploadListModel::data(const QModelIndex &index, int role) const
+{
+    if (!index.isValid() || index.row() < 0 || index.row() >= static_cast<int>(uploads_.size()))
+        return {};
+
+    if (role == UploadRole)
+        return QVariant::fromValue(uploads_[static_cast<size_t>(index.row())]);
+
+    return {};
+}
+
+QHash<int, QByteArray>
+UploadListModel::roleNames() const
+{
+    return {{UploadRole, "upload"}};
+}
+
+void
+UploadListModel::append(MediaUpload *upload)
+{
+    if (!upload)
+        return;
+
+    beginInsertRows(QModelIndex(), count(), count());
+    uploads_.push_back(upload);
+    endInsertRows();
+    emit countChanged();
+}
+
+void
+UploadListModel::remove(MediaUpload *upload)
+{
+    auto it = std::find(uploads_.begin(), uploads_.end(), upload);
+    if (it == uploads_.end())
+        return;
+
+    const int row = static_cast<int>(std::distance(uploads_.begin(), it));
+    beginRemoveRows(QModelIndex(), row, row);
+    uploads_.erase(it);
+    endRemoveRows();
+    emit countChanged();
+}
+
+void
+UploadListModel::clear()
+{
+    if (uploads_.empty())
+        return;
+
+    beginResetModel();
+    uploads_.clear();
+    endResetModel();
+    emit countChanged();
 }
 
 bool
@@ -1134,165 +1241,295 @@ InputBar::toggleInvitePermission(const QString &id, bool block)
     }
 }
 
-MediaUpload::MediaUpload(std::unique_ptr<QIODevice> source_,
+std::shared_ptr<MediaUpload::PreparedData>
+MediaUpload::prepare(const QString &filePath, QByteArray bytes, const QString &mimetype)
+{
+    auto res = std::make_shared<PreparedData>();
+
+    if (!filePath.isEmpty()) {
+        QFile file(filePath);
+        if (!file.open(QIODevice::ReadOnly)) {
+            res->error = file.errorString().isEmpty() ? QStringLiteral("failed to open file")
+                                                      : file.errorString();
+            return res;
+        }
+
+        QMimeDatabase db;
+        res->mimetype = db.mimeTypeForFileNameAndData(filePath, &file).name();
+        file.seek(0);
+        res->data = file.readAll();
+        if (res->data.isEmpty() && file.error() != QFileDevice::NoError) {
+            res->error = file.errorString();
+            return res;
+        }
+    } else {
+        res->mimetype = mimetype;
+        res->data     = std::move(bytes);
+    }
+
+    if (res->data.isEmpty()) {
+        res->error = QStringLiteral("empty file");
+        return res;
+    }
+
+    const QString mimeClass = res->mimetype.left(res->mimetype.indexOf(u'/'));
+    if (mimeClass == u"image") {
+        QBuffer buf;
+        buf.setData(res->data);
+        QImageReader reader(&buf);
+        reader.setAutoTransform(true);
+
+        const QSize rawSize = reader.size();
+        const auto transformation = reader.transformation();
+        QSize orientedSize        = rawSize;
+        if (transformation & QImageIOHandler::TransformationRotate90)
+            orientedSize.transpose();
+
+        if (rawSize.isValid()) {
+            const QSize maxSize(800, 800);
+            const QSize scaledSize = rawSize.scaled(maxSize, Qt::KeepAspectRatio);
+            if (scaledSize.width() < rawSize.width() || scaledSize.height() < rawSize.height())
+                reader.setScaledSize(
+                  QSize(qMax(1, scaledSize.width()), qMax(1, scaledSize.height())));
+        }
+
+        QImage img = reader.read();
+        if (img.isNull()) {
+            nhlog::ui()->debug("Failed to decode image '{}': {}",
+                               filePath.toStdString(),
+                               reader.errorString().toStdString());
+            if (rawSize.isValid())
+                res->dimensions = orientedSize;
+            return res;
+        }
+
+        res->dimensions = rawSize.isValid() ? orientedSize : img.size();
+
+        QImage thumbnail = img;
+        if (thumbnail.width() > 800 || thumbnail.height() > 800)
+            thumbnail = thumbnail.scaled(800, 800, Qt::KeepAspectRatio);
+        res->thumbnail = thumbnail;
+
+        QBuffer pngBuffer(&res->thumbnailPng);
+        pngBuffer.open(QIODevice::WriteOnly);
+        thumbnail.save(&pngBuffer, "PNG");
+        pngBuffer.close();
+        if (!res->thumbnailPng.isEmpty()) {
+            const QString base64 = QString::fromLatin1(res->thumbnailPng.toBase64());
+            res->thumbnailDataUrl =
+              QUrl(QStringLiteral("data:image/png;base64,") + base64);
+        }
+
+        res->blurhash = encodeBlurhash(img);
+    }
+
+    return res;
+}
+
+MediaUpload::MediaUpload(const QString &filePath,
+                         QByteArray bytes,
                          const QString &mimetype,
                          const QString &originalFilename,
                          bool encrypt,
                          QObject *parent)
   : QObject(parent)
-  , source(std::move(source_))
-  , mimetype_(std::move(mimetype))
+  , mimetype_(mimetype)
   , originalFilename_(QFileInfo(originalFilename).fileName())
   , encrypt_(encrypt)
+  , sourcePath_(filePath)
 {
     mimeClass_ = mimetype_.left(mimetype_.indexOf(u'/'));
 
-    if (!source->isOpen())
-        source->open(QIODevice::ReadOnly);
+    QPointer<MediaUpload> self(this);
+    QThreadPool::globalInstance()->start(
+      [self, filePath, bytes = std::move(bytes), mimetype]() mutable {
+          auto prepared = MediaUpload::prepare(filePath, std::move(bytes), mimetype);
+          utils::runOnGuiThread([self, prepared]() {
+              if (self)
+                  self->finishPreparation(std::move(*prepared));
+          });
+      });
+}
 
-    data = source->readAll();
-    source->reset();
+void
+MediaUpload::finishPreparation(PreparedData prepared)
+{
+    if (failed_)
+        return;
 
-    if (!data.size()) {
-        nhlog::ui()->warn("Attempted to upload zero-byte file?! Mimetype {}, filename {}",
-                          mimetype_.toStdString(),
-                          originalFilename_.toStdString());
+    if (!prepared.error.isEmpty()) {
+        if (prepared.error == QStringLiteral("empty file"))
+            nhlog::ui()->warn("Attempted to upload zero-byte file?! Mimetype {}, filename {}",
+                              mimetype_.toStdString(),
+                              originalFilename_.toStdString());
+        else
+            nhlog::ui()->warn("Failed to read '{}' for upload: {}",
+                              originalFilename_.toStdString(),
+                              prepared.error.toStdString());
+        failed_ = true;
         emit uploadFailed(this);
         return;
     }
 
-    nhlog::ui()->debug("Mime: {}", mimetype_.toStdString());
-    if (mimeClass_ == u"image") {
-        QImage img = utils::readImage(data);
-        setThumbnail(img.scaled(
-          std::min(800, img.width()), std::min(800, img.height()), Qt::KeepAspectRatioByExpanding));
+    data = std::move(prepared.data);
 
-        dimensions_ = img.size();
-        if (img.height() > 200 && img.width() > 360)
-            img = img.scaled(360, 200, Qt::KeepAspectRatioByExpanding);
-        std::vector<unsigned char> data_;
-        for (int y = 0; y < img.height(); y++) {
-            for (int x = 0; x < img.width(); x++) {
-                auto p = img.pixel(x, y);
-                data_.push_back(static_cast<unsigned char>(qRed(p)));
-                data_.push_back(static_cast<unsigned char>(qGreen(p)));
-                data_.push_back(static_cast<unsigned char>(qBlue(p)));
-            }
-        }
-        blurhash_ =
-          QString::fromStdString(blurhash::encode(data_.data(), img.width(), img.height(), 4, 3));
-    } else if (mimeClass_ == u"video" || mimeClass_ == u"audio") {
-        auto mediaPlayer = new QMediaPlayer(this);
-        mediaPlayer->setAudioOutput(nullptr);
-
-        if (mimeClass_ == u"video") {
-            auto newSurface = new QVideoSink(this);
-            connect(newSurface,
-                    &QVideoSink::videoFrameChanged,
-                    this,
-                    [this, mediaPlayer](const QVideoFrame &frame) {
-                        QImage img = frame.toImage();
-                        if (img.size().isEmpty())
-                            return;
-
-                        mediaPlayer->stop();
-
-                        auto orientation =
-                          mediaPlayer->metaData().value(QMediaMetaData::Orientation).toInt();
-                        if (orientation == 90 || orientation == 270 || orientation == 180) {
-                            img = img.transformed(QTransform().rotate(orientation),
-                                                  Qt::SmoothTransformation);
-                        }
-
-                        nhlog::ui()->debug("Got image {}x{}", img.width(), img.height());
-
-                        this->setThumbnail(img);
-
-                        if (!dimensions_.isValid())
-                            this->dimensions_ = img.size();
-
-                        if (img.height() > 200 && img.width() > 360)
-                            img = img.scaled(360, 200, Qt::KeepAspectRatioByExpanding);
-                        std::vector<unsigned char> data_;
-                        for (int y = 0; y < img.height(); y++) {
-                            for (int x = 0; x < img.width(); x++) {
-                                auto p = img.pixel(x, y);
-                                data_.push_back(static_cast<unsigned char>(qRed(p)));
-                                data_.push_back(static_cast<unsigned char>(qGreen(p)));
-                                data_.push_back(static_cast<unsigned char>(qBlue(p)));
-                            }
-                        }
-                        blurhash_ = QString::fromStdString(
-                          blurhash::encode(data_.data(), img.width(), img.height(), 4, 3));
-                    });
-            mediaPlayer->setVideoOutput(newSurface);
-        }
-
-        connect(mediaPlayer,
-                &QMediaPlayer::errorOccurred,
-                this,
-                [](QMediaPlayer::Error error, QString errorString) {
-                    nhlog::ui()->debug("Media player error {} and errorStr {}",
-                                       static_cast<int>(error),
-                                       errorString.toStdString());
-                });
-        connect(mediaPlayer,
-                &QMediaPlayer::mediaStatusChanged,
-                [mediaPlayer](QMediaPlayer::MediaStatus status) {
-                    nhlog::ui()->debug("Media player status {} and error {}",
-                                       static_cast<int>(status),
-                                       static_cast<int>(mediaPlayer->error()));
-                });
-        connect(mediaPlayer, &QMediaPlayer::metaDataChanged, this, [this, mediaPlayer]() {
-            nhlog::ui()->debug("Got metadata {}");
-
-            if (mediaPlayer->duration() > 0)
-                this->duration_ = mediaPlayer->duration();
-
-            auto dimensions = mediaPlayer->metaData().value(QMediaMetaData::Resolution).toSize();
-            if (!dimensions.isEmpty()) {
-                dimensions_ = dimensions;
-                auto orientation =
-                  mediaPlayer->metaData().value(QMediaMetaData::Orientation).toInt();
-                if (orientation == 90 || orientation == 270) {
-                    dimensions_.transpose();
-                }
-            }
-        });
-        connect(
-          mediaPlayer, &QMediaPlayer::durationChanged, this, [this, mediaPlayer](qint64 duration) {
-              if (duration > 0) {
-                  this->duration_ = mediaPlayer->duration();
-                  if (mimeClass_ == u"audio")
-                      mediaPlayer->stop();
-              }
-              nhlog::ui()->debug("Duration changed {}", duration);
-          });
-
-        auto originalFile = qobject_cast<QFile *>(source.get());
-
-        mediaPlayer->setSourceDevice(
-          source.get(), QUrl(originalFile ? originalFile->fileName() : originalFilename_));
-
-        mediaPlayer->play();
+    if (!prepared.mimetype.isEmpty() && prepared.mimetype != mimetype_) {
+        mimetype_  = prepared.mimetype;
+        mimeClass_ = mimetype_.left(mimetype_.indexOf(u'/'));
+        emit mediaTypeChanged();
     }
+
+    if (mimeClass_ == u"image") {
+        dimensions_       = prepared.dimensions;
+        blurhash_         = std::move(prepared.blurhash);
+        thumbnailPng_     = std::move(prepared.thumbnailPng);
+        thumbnailUrlData_ = std::move(prepared.thumbnailDataUrl);
+        thumbnail_        = std::move(prepared.thumbnail);
+        emit thumbnailChanged();
+    }
+
+    prepared_ = true;
+
+    if (mimeClass_ == u"video" || mimeClass_ == u"audio")
+        setupMediaPlayer();
+
+    if (uploadRequested_) {
+        uploadRequested_ = false;
+        startUpload();
+    }
+}
+
+void
+MediaUpload::setupMediaPlayer()
+{
+    if (!sourcePath_.isEmpty()) {
+        auto file = std::make_unique<QFile>(sourcePath_);
+        if (file->open(QIODevice::ReadOnly))
+            source = std::move(file);
+    }
+    if (!source) {
+        auto buffer = std::make_unique<QBuffer>();
+        buffer->setData(data);
+        buffer->open(QIODevice::ReadOnly);
+        source = std::move(buffer);
+    }
+
+    auto mediaPlayer = new QMediaPlayer(this);
+    mediaPlayer->setAudioOutput(nullptr);
+
+    if (mimeClass_ == u"video") {
+        auto newSurface = new QVideoSink(this);
+        connect(newSurface,
+                &QVideoSink::videoFrameChanged,
+                this,
+                [this, mediaPlayer](const QVideoFrame &frame) {
+                    QImage img = frame.toImage();
+                    if (img.size().isEmpty())
+                        return;
+
+                    mediaPlayer->stop();
+
+                    auto orientation =
+                      mediaPlayer->metaData().value(QMediaMetaData::Orientation).toInt();
+                    if (orientation == 90 || orientation == 270 || orientation == 180) {
+                        img = img.transformed(QTransform().rotate(orientation),
+                                              Qt::SmoothTransformation);
+                    }
+
+                    nhlog::ui()->debug("Got image {}x{}", img.width(), img.height());
+
+                    this->setThumbnail(img);
+
+                    if (!dimensions_.isValid())
+                        this->dimensions_ = img.size();
+
+                    blurhash_ = encodeBlurhash(img);
+                });
+        mediaPlayer->setVideoOutput(newSurface);
+    }
+
+    connect(mediaPlayer,
+            &QMediaPlayer::errorOccurred,
+            this,
+            [](QMediaPlayer::Error error, QString errorString) {
+                nhlog::ui()->debug("Media player error {} and errorStr {}",
+                                   static_cast<int>(error),
+                                   errorString.toStdString());
+            });
+    connect(mediaPlayer,
+            &QMediaPlayer::mediaStatusChanged,
+            [mediaPlayer](QMediaPlayer::MediaStatus status) {
+                nhlog::ui()->debug("Media player status {} and error {}",
+                                   static_cast<int>(status),
+                                   static_cast<int>(mediaPlayer->error()));
+            });
+    connect(mediaPlayer, &QMediaPlayer::metaDataChanged, this, [this, mediaPlayer]() {
+        nhlog::ui()->debug("Got metadata {}");
+
+        if (mediaPlayer->duration() > 0)
+            this->duration_ = mediaPlayer->duration();
+
+        auto dimensions = mediaPlayer->metaData().value(QMediaMetaData::Resolution).toSize();
+        if (!dimensions.isEmpty()) {
+            dimensions_ = dimensions;
+            auto orientation = mediaPlayer->metaData().value(QMediaMetaData::Orientation).toInt();
+            if (orientation == 90 || orientation == 270) {
+                dimensions_.transpose();
+            }
+        }
+    });
+    connect(mediaPlayer,
+            &QMediaPlayer::durationChanged,
+            this,
+            [this, mediaPlayer](qint64 duration) {
+                if (duration > 0) {
+                    this->duration_ = mediaPlayer->duration();
+                    if (mimeClass_ == u"audio")
+                        mediaPlayer->stop();
+                }
+                nhlog::ui()->debug("Duration changed {}", duration);
+            });
+
+    auto originalFile = qobject_cast<QFile *>(source.get());
+
+    mediaPlayer->setSourceDevice(
+      source.get(), QUrl(originalFile ? originalFile->fileName() : originalFilename_));
+
+    mediaPlayer->play();
+}
+
+void
+MediaUpload::setThumbnail(QImage img)
+{
+    thumbnail_        = std::move(img);
+    thumbnailPng_.clear();
+    thumbnailUrlData_ = QUrl();
+    emit thumbnailChanged();
 }
 
 void
 MediaUpload::startUpload()
 {
-    if (!thumbnail_.isNull() && thumbnailUrl_.isEmpty()) {
-        QByteArray ba;
-        QBuffer buffer(&ba);
-        buffer.open(QIODevice::WriteOnly);
-        thumbnail_.save(&buffer, "PNG", 0);
-        if (type() == MediaType::Image && ba.size() >= (data.size() - data.size() / 10)) {
+    if (failed_)
+        return;
+
+    if (!prepared_) {
+        uploadRequested_ = true;
+        return;
+    }
+
+    if (thumbnailPng_.isEmpty() && !thumbnail_.isNull())
+        thumbnailDataUrl();
+
+    if (!thumbnailPng_.isEmpty() && thumbnailUrl_.isEmpty()) {
+        if (type() == MediaType::Image &&
+            thumbnailPng_.size() >= (data.size() - data.size() / 10)) {
             nhlog::ui()->info(
               "Thumbnail is not a lot smaller than original image, not uploading it");
             nhlog::ui()->debug(
-              "\n    Image size: {:9d}\nThumbnail size: {:9d}", data.size(), ba.size());
+              "\n    Image size: {:9d}\nThumbnail size: {:9d}", data.size(), thumbnailPng_.size());
         } else {
-            auto payload = std::string(ba.data(), ba.size());
+            auto payload = std::string(thumbnailPng_.constData(), thumbnailPng_.size());
             if (encrypt_) {
                 mtx::crypto::BinaryBuf buf;
                 std::tie(buf, thumbnailEncryptedFile) =
@@ -1316,7 +1553,9 @@ MediaUpload::startUpload()
                                                             err->matrix_error.error,
                                                             to_string(err->matrix_error.errcode),
                                                             static_cast<int>(err->status_code));
-                                         self->thumbnail_ = QImage();
+                                         self->thumbnail_        = QImage();
+                                         self->thumbnailPng_.clear();
+                                         self->thumbnailUrlData_ = QUrl();
                                          self->startUpload();
                                          return;
                                      }
@@ -1407,17 +1646,38 @@ InputBar::finalizeUpload(MediaUpload *upload, const QString &url)
 }
 
 void
+InputBar::uploadFailed(MediaUpload *upload)
+{
+    ChatPage::instance()->showNotification(tr("Upload of '%1' failed").arg(upload->filename()));
+
+    auto unconfirmedIt = std::find_if(
+      unconfirmedUploads.begin(), unconfirmedUploads.end(), [upload](const UploadHandle &h) {
+          return h.get() == upload;
+      });
+    if (unconfirmedIt != unconfirmedUploads.end()) {
+        uploadsModel_->remove(upload);
+        unconfirmedUploads.erase(unconfirmedIt);
+        return;
+    }
+
+    removeRunUpload(upload);
+}
+
+void
 InputBar::removeRunUpload(MediaUpload *upload)
 {
     auto it = std::find_if(runningUploads.begin(),
                            runningUploads.end(),
                            [upload](const UploadHandle &h) { return h.get() == upload; });
-    if (it != runningUploads.end())
-        runningUploads.erase(it);
+    if (it == runningUploads.end())
+        return;
+
+    const bool wasFront = it == runningUploads.begin();
+    runningUploads.erase(it);
 
     if (runningUploads.empty())
         setUploading(false);
-    else
+    else if (wasFront)
         runningUploads.front()->startUpload();
 }
 
@@ -1427,54 +1687,40 @@ InputBar::startUploadFromPath(const QString &path)
     if (path.isEmpty())
         return;
 
-    auto file = std::make_unique<QFile>(path);
-
-    if (!file->open(QIODevice::ReadOnly)) {
-        nhlog::ui()->warn(
-          "Failed to open file ({}): {}", path.toStdString(), file->errorString().toStdString());
-        return;
-    }
-
-    QMimeDatabase db;
-    auto mime = db.mimeTypeForFileNameAndData(path, file.get());
-
-    startUpload(std::move(file), path, mime.name());
+    startUpload(path, {}, {}, QFileInfo(path).fileName());
 }
 
 void
 InputBar::startUploadFromMimeData(const QMimeData &source, const QString &format)
 {
-    auto file = std::make_unique<QBuffer>();
-    file->setData(source.data(format));
-
-    if (!file->open(QIODevice::ReadOnly)) {
-        nhlog::ui()->warn("Failed to open buffer: {}", file->errorString().toStdString());
-        return;
-    }
-
     QMimeDatabase db;
     auto mime        = db.mimeTypeForName(format);
     auto suffix      = mime.preferredSuffix();
     QString filename = QStringLiteral("clipboard");
 
-    startUpload(std::move(file), suffix.isEmpty() ? filename : (filename + "." + suffix), format);
+    startUpload({},
+                source.data(format),
+                format,
+                suffix.isEmpty() ? filename : (filename + "." + suffix));
 }
+
 void
-InputBar::startUpload(std::unique_ptr<QIODevice> dev, const QString &orgPath, const QString &format)
+InputBar::startUpload(const QString &filePath,
+                      QByteArray bytes,
+                      const QString &mimetype,
+                      const QString &filename)
 {
-    auto upload =
-      UploadHandle(new MediaUpload(std::move(dev), format, orgPath, room->isEncrypted(), this));
-    connect(upload.get(), &MediaUpload::uploadComplete, this, &InputBar::finalizeUpload);
+    auto *rawUpload =
+      new MediaUpload(filePath, std::move(bytes), mimetype, filename, room->isEncrypted(), this);
+    UploadHandle upload(rawUpload);
+    connect(rawUpload, &MediaUpload::uploadComplete, this, &InputBar::finalizeUpload);
     // TODO(Nico): Show a retry option
-    connect(upload.get(), &MediaUpload::uploadFailed, this, [this](MediaUpload *up) {
-        ChatPage::instance()->showNotification(tr("Upload of '%1' failed").arg(up->filename()));
-        removeRunUpload(up);
-    });
+    connect(rawUpload, &MediaUpload::uploadFailed, this, &InputBar::uploadFailed);
 
     unconfirmedUploads.push_back(std::move(upload));
+    uploadsModel_->append(rawUpload);
 
-    nhlog::ui()->debug("Uploads {}", unconfirmedUploads.size());
-    emit uploadsChanged();
+    nhlog::ui()->debug("Uploads {}", uploadsModel_->count());
 }
 
 void
@@ -1488,7 +1734,7 @@ InputBar::acceptUploads()
                           std::make_move_iterator(unconfirmedUploads.begin()),
                           std::make_move_iterator(unconfirmedUploads.end()));
     unconfirmedUploads.clear();
-    emit uploadsChanged();
+    uploadsModel_->clear();
 
     if (wasntRunning) {
         setUploading(true);
@@ -1500,18 +1746,7 @@ void
 InputBar::declineUploads()
 {
     unconfirmedUploads.clear();
-    emit uploadsChanged();
-}
-
-QVariantList
-InputBar::uploads() const
-{
-    QVariantList l;
-    l.reserve((int)unconfirmedUploads.size());
-
-    for (auto &e : unconfirmedUploads)
-        l.push_back(QVariant::fromValue(e.get()));
-    return l;
+    uploadsModel_->clear();
 }
 
 void

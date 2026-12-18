@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <QAbstractListModel>
+#include <QByteArray>
 #include <QIODevice>
 #include <QImage>
 #include <QObject>
@@ -68,7 +70,8 @@ public:
     };
     Q_ENUM(MediaType)
 
-    explicit MediaUpload(std::unique_ptr<QIODevice> data,
+    explicit MediaUpload(const QString &filePath,
+                         QByteArray bytes,
                          const QString &mimetype,
                          const QString &originalFilename,
                          bool encrypt,
@@ -126,11 +129,26 @@ public slots:
     void startUpload();
 
 private slots:
-    void setThumbnail(QImage img)
+    void setThumbnail(QImage img);
+
+private:
+    struct PreparedData
     {
-        this->thumbnail_ = std::move(img);
-        emit thumbnailChanged();
-    }
+        QByteArray data;
+        QString mimetype;
+        QImage thumbnail;
+        QByteArray thumbnailPng;
+        QUrl thumbnailDataUrl;
+        QSize dimensions;
+        QString blurhash;
+        QString error;
+    };
+
+    static std::shared_ptr<PreparedData> prepare(const QString &filePath,
+                                                 QByteArray bytes,
+                                                 const QString &mimetype);
+    void finishPreparation(PreparedData prepared);
+    void setupMediaPlayer();
 
 public:
     // void uploadThumbnail(QImage img);
@@ -146,12 +164,50 @@ public:
     std::optional<mtx::crypto::EncryptedFile> encryptedFile, thumbnailEncryptedFile;
 
     QImage thumbnail_;
+    mutable QByteArray thumbnailPng_;
+    mutable QUrl thumbnailUrlData_;
 
     QSize dimensions_;
     uint64_t size_          = 0;
     uint64_t thumbnailSize_ = 0;
     uint64_t duration_      = 0;
-    bool encrypt_;
+    bool encrypt_           = false;
+    bool prepared_          = false;
+    bool failed_            = false;
+    bool uploadRequested_   = false;
+    QString sourcePath_;
+};
+
+class UploadListModel final : public QAbstractListModel
+{
+    Q_OBJECT
+
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+
+public:
+    enum Role
+    {
+        UploadRole = Qt::UserRole + 1,
+    };
+
+    explicit UploadListModel(QObject *parent = nullptr);
+
+    [[nodiscard]] int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    [[nodiscard]] QVariant data(const QModelIndex &index,
+                                int role = Qt::DisplayRole) const override;
+    [[nodiscard]] QHash<int, QByteArray> roleNames() const override;
+
+    [[nodiscard]] int count() const { return static_cast<int>(uploads_.size()); }
+
+    void append(MediaUpload *upload);
+    void remove(MediaUpload *upload);
+    void clear();
+
+signals:
+    void countChanged();
+
+private:
+    std::vector<MediaUpload *> uploads_;
 };
 
 class InputBar final : public QObject
@@ -165,12 +221,13 @@ class InputBar final : public QObject
     Q_PROPERTY(QString currentCommand READ currentCommand NOTIFY currentCommandChanged)
     Q_PROPERTY(QStringList mentions READ mentions NOTIFY mentionsChanged)
     Q_PROPERTY(QString text READ text NOTIFY textChanged)
-    Q_PROPERTY(QVariantList uploads READ uploads NOTIFY uploadsChanged)
+    Q_PROPERTY(UploadListModel *uploads READ uploads CONSTANT)
 
 public:
     explicit InputBar(TimelineModel *parent)
       : QObject()
       , room(parent)
+      , uploadsModel_(new UploadListModel(this))
     {
         typingRefresh_.setInterval(10'000);
         typingRefresh_.setSingleShot(true);
@@ -180,7 +237,7 @@ public:
         connect(&typingTimeout_, &QTimer::timeout, this, &InputBar::stopTyping);
     }
 
-    QVariantList uploads() const;
+    UploadListModel *uploads() const { return uploadsModel_; }
 
 public slots:
     [[nodiscard]] QString text() const;
@@ -248,6 +305,7 @@ private slots:
     void stopTyping();
 
     void finalizeUpload(MediaUpload *upload, const QString &url);
+    void uploadFailed(MediaUpload *upload);
     void removeRunUpload(MediaUpload *upload);
 
 signals:
@@ -257,7 +315,6 @@ signals:
     void mentionsChanged();
     void containsIncompleteCommandChanged();
     void currentCommandChanged();
-    void uploadsChanged();
 
 private:
     void emote(const QString &body, bool rainbowify);
@@ -308,7 +365,10 @@ private:
 
     void startUploadFromPath(const QString &path);
     void startUploadFromMimeData(const QMimeData &source, const QString &format);
-    void startUpload(std::unique_ptr<QIODevice> dev, const QString &orgPath, const QString &format);
+    void startUpload(const QString &filePath,
+                     QByteArray bytes,
+                     const QString &mimetype,
+                     const QString &filename);
     void setUploading(bool value)
     {
         if (value != uploading_) {
@@ -325,6 +385,7 @@ private:
     QTimer typingRefresh_;
     QTimer typingTimeout_;
     TimelineModel *room;
+    UploadListModel *uploadsModel_;
     std::deque<QString> history_;
     std::size_t history_index_ = 0;
     int selectionStart = 0, selectionEnd = 0, cursorPosition = 0;

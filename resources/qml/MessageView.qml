@@ -349,7 +349,7 @@ Item {
             enabled: Nheko.focusWindow == Nheko.findWindow(s)
 
             onActivated: {
-                if (room.input.uploads.length > 0)
+                if (room.input.uploads.count > 0)
                     room.input.declineUploads();
                 else if (room.reply)
                     room.reply = undefined;
