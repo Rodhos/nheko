@@ -18,6 +18,7 @@
 
 #include <deque>
 #include <memory>
+#include <string>
 
 #include <mtx/common.hpp>
 #include <mtx/events/common.hpp>
@@ -109,6 +110,7 @@ public:
     QString thumbnailUrl() const { return thumbnailUrl_; }
     QUrl thumbnailDataUrl() const;
     [[nodiscard]] uint64_t thumbnailSize() const { return thumbnailSize_; }
+    [[nodiscard]] bool isStarted() const { return started_; }
 
     void setFilename(QString fn)
     {
@@ -144,11 +146,19 @@ private:
         QString error;
     };
 
+    struct PreparedPayload
+    {
+        std::string payload;
+        std::optional<mtx::crypto::EncryptedFile> encryptedFile;
+    };
+
     static std::shared_ptr<PreparedData> prepare(const QString &filePath,
                                                  QByteArray bytes,
                                                  const QString &mimetype);
     void finishPreparation(PreparedData prepared);
     void setupMediaPlayer();
+    void startPayloadUpload(bool thumbnail);
+    void uploadPreparedPayload(bool thumbnail, std::shared_ptr<PreparedPayload> prepared);
 
 public:
     // void uploadThumbnail(QImage img);
@@ -175,6 +185,7 @@ public:
     bool prepared_          = false;
     bool failed_            = false;
     bool uploadRequested_   = false;
+    bool started_           = false;
     QString sourcePath_;
 };
 
@@ -307,6 +318,7 @@ private slots:
     void finalizeUpload(MediaUpload *upload, const QString &url);
     void uploadFailed(MediaUpload *upload);
     void removeRunUpload(MediaUpload *upload);
+    void scheduleUploads();
 
 signals:
     void textChanged(QString newText);
@@ -403,4 +415,5 @@ private:
     using UploadHandle = std::unique_ptr<MediaUpload, DeleteLaterDeleter>;
     std::vector<UploadHandle> unconfirmedUploads;
     std::vector<UploadHandle> runningUploads;
+    std::size_t activeUploads_ = 0;
 };

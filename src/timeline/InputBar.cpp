@@ -48,7 +48,8 @@
 
 #include "blurhash.hpp"
 
-static constexpr size_t INPUT_HISTORY_SIZE = 10;
+static constexpr size_t INPUT_HISTORY_SIZE     = 10;
+static constexpr size_t MAX_CONCURRENT_UPLOADS = 10;
 
 static QString
 encodeBlurhash(QImage image)
@@ -1513,6 +1514,8 @@ MediaUpload::startUpload()
     if (failed_)
         return;
 
+    started_ = true;
+
     if (!prepared_) {
         uploadRequested_ = true;
         return;
@@ -1521,7 +1524,7 @@ MediaUpload::startUpload()
     if (thumbnailPng_.isEmpty() && !thumbnail_.isNull())
         thumbnailDataUrl();
 
-    if (!thumbnailPng_.isEmpty() && thumbnailUrl_.isEmpty()) {
+    if (thumbnailUrl_.isEmpty() && !thumbnailPng_.isEmpty()) {
         if (type() == MediaType::Image &&
             thumbnailPng_.size() >= (data.size() - data.size() / 10)) {
             nhlog::ui()->info(
@@ -1529,57 +1532,88 @@ MediaUpload::startUpload()
             nhlog::ui()->debug(
               "\n    Image size: {:9d}\nThumbnail size: {:9d}", data.size(), thumbnailPng_.size());
         } else {
-            auto payload = std::string(thumbnailPng_.constData(), thumbnailPng_.size());
-            if (encrypt_) {
-                mtx::crypto::BinaryBuf buf;
-                std::tie(buf, thumbnailEncryptedFile) =
-                  mtx::crypto::encrypt_file(std::move(payload));
-                payload = mtx::crypto::to_string(buf);
-            }
-            thumbnailSize_ = payload.size();
-
-            http::client()->upload(
-              payload,
-              encryptedFile ? "application/octet-stream" : "image/png",
-              "",
-              utils::onGuiThread(this,
-                                 [](MediaUpload *self,
-                                    const mtx::responses::ContentURI &res,
-                                    mtx::http::RequestErr err) {
-                                     if (err) {
-                                         emit ChatPage::instance()->showNotification(
-                                           tr("Failed to upload media. Please try again."));
-                                         nhlog::net()->warn("failed to upload media: {} {} ({})",
-                                                            err->matrix_error.error,
-                                                            to_string(err->matrix_error.errcode),
-                                                            static_cast<int>(err->status_code));
-                                         self->thumbnail_        = QImage();
-                                         self->thumbnailPng_.clear();
-                                         self->thumbnailUrlData_ = QUrl();
-                                         self->startUpload();
-                                         return;
-                                     }
-
-                                     self->thumbnailUrl_ = QString::fromStdString(res.content_uri);
-                                     if (self->thumbnailEncryptedFile)
-                                         self->thumbnailEncryptedFile->url = res.content_uri;
-
-                                     self->startUpload();
-                                 }));
+            startPayloadUpload(true);
             return;
         }
     }
 
-    auto payload = std::string(data.data(), data.size());
-    if (encrypt_) {
-        mtx::crypto::BinaryBuf buf;
-        std::tie(buf, encryptedFile) = mtx::crypto::encrypt_file(std::move(payload));
-        payload                      = mtx::crypto::to_string(buf);
+    startPayloadUpload(false);
+}
+
+void
+MediaUpload::startPayloadUpload(bool thumbnail)
+{
+    QByteArray bytes   = thumbnail ? thumbnailPng_ : data;
+    const bool encrypt = encrypt_;
+    QPointer<MediaUpload> self(this);
+
+    QThreadPool::globalInstance()->start(
+      [self, bytes = std::move(bytes), encrypt, thumbnail]() {
+          auto prepared = std::make_shared<PreparedPayload>();
+
+          std::string payload(bytes.constData(), static_cast<size_t>(bytes.size()));
+          if (encrypt) {
+              mtx::crypto::BinaryBuf buf;
+              std::tie(buf, prepared->encryptedFile) = mtx::crypto::encrypt_file(payload);
+              prepared->payload                      = mtx::crypto::to_string(buf);
+          } else {
+              prepared->payload = std::move(payload);
+          }
+
+          utils::runOnGuiThread([self, thumbnail, prepared]() {
+              if (self)
+                  self->uploadPreparedPayload(thumbnail, prepared);
+          });
+      });
+}
+
+void
+MediaUpload::uploadPreparedPayload(bool thumbnail, std::shared_ptr<PreparedPayload> prepared)
+{
+    if (failed_ || !prepared)
+        return;
+
+    if (thumbnail) {
+        thumbnailSize_         = prepared->payload.size();
+        thumbnailEncryptedFile = std::move(prepared->encryptedFile);
+
+        http::client()->upload(
+          prepared->payload,
+          thumbnailEncryptedFile ? "application/octet-stream" : "image/png",
+          "",
+          utils::onGuiThread(this,
+                             [](MediaUpload *self,
+                                const mtx::responses::ContentURI &res,
+                                mtx::http::RequestErr err) {
+                                 if (err) {
+                                     emit ChatPage::instance()->showNotification(
+                                       tr("Failed to upload media. Please try again."));
+                                     nhlog::net()->warn("failed to upload media: {} {} ({})",
+                                                        err->matrix_error.error,
+                                                        to_string(err->matrix_error.errcode),
+                                                        static_cast<int>(err->status_code));
+                                     self->thumbnail_        = QImage();
+                                     self->thumbnailPng_.clear();
+                                     self->thumbnailUrlData_ = QUrl();
+                                     self->thumbnailEncryptedFile.reset();
+                                     self->startUpload();
+                                     return;
+                                 }
+
+                                 self->thumbnailUrl_ = QString::fromStdString(res.content_uri);
+                                 if (self->thumbnailEncryptedFile)
+                                     self->thumbnailEncryptedFile->url = res.content_uri;
+
+                                 self->startUpload();
+                             }));
+        return;
     }
-    size_ = payload.size();
+
+    size_         = prepared->payload.size();
+    encryptedFile = std::move(prepared->encryptedFile);
 
     http::client()->upload(
-      payload,
+      prepared->payload,
       encryptedFile ? "application/octet-stream" : mimetype_.toStdString(),
       encrypt_ ? "" : originalFilename_.toStdString(),
       utils::onGuiThread(
@@ -1672,13 +1706,32 @@ InputBar::removeRunUpload(MediaUpload *upload)
     if (it == runningUploads.end())
         return;
 
-    const bool wasFront = it == runningUploads.begin();
-    runningUploads.erase(it);
+    if ((*it)->isStarted() && activeUploads_ > 0)
+        --activeUploads_;
 
-    if (runningUploads.empty())
+    runningUploads.erase(it);
+    scheduleUploads();
+}
+
+void
+InputBar::scheduleUploads()
+{
+    if (runningUploads.empty()) {
         setUploading(false);
-    else if (wasFront)
-        runningUploads.front()->startUpload();
+        return;
+    }
+
+    setUploading(true);
+
+    for (auto &upload : runningUploads) {
+        if (activeUploads_ >= MAX_CONCURRENT_UPLOADS)
+            break;
+
+        if (!upload->isStarted()) {
+            ++activeUploads_;
+            upload->startUpload();
+        }
+    }
 }
 
 void
@@ -1729,17 +1782,13 @@ InputBar::acceptUploads()
     if (unconfirmedUploads.empty())
         return;
 
-    bool wasntRunning = runningUploads.empty();
     runningUploads.insert(runningUploads.end(),
                           std::make_move_iterator(unconfirmedUploads.begin()),
                           std::make_move_iterator(unconfirmedUploads.end()));
     unconfirmedUploads.clear();
     uploadsModel_->clear();
 
-    if (wasntRunning) {
-        setUploading(true);
-        runningUploads.front()->startUpload();
-    }
+    scheduleUploads();
 }
 
 void
