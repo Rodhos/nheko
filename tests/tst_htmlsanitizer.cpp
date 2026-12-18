@@ -112,6 +112,9 @@ HtmlSanitizerTest::attributeAllowlist_data()
     QTest::newRow("duplicate-attrs")
       << QStringLiteral("<a href=\"https://a.example\" href=\"javascript:alert(1)\">x</a>")
       << QStringLiteral("<a href=\"https://a.example\">x</a>");
+    QTest::newRow("duplicate-first-invalid")
+      << QStringLiteral("<a href=\"javascript:alert(1)\" href=\"https://a.example\">x</a>")
+      << QStringLiteral("<a href=\"https://a.example\">x</a>");
     QTest::newRow("unquoted-attrs") << QStringLiteral("<img src=mxc://x/y height=32>")
                                     << QStringLiteral("<img src=\"mxc://x/y\" height=\"32\">");
     QTest::newRow("newline-between-attrs")

@@ -134,6 +134,10 @@ MediaUrlUtilsTest::toImageUrl_data()
                                    << QStringLiteral("?foo=bar") << QString();
     QTest::newRow("invalid-height") << QStringLiteral("mxc://example.org/abc123")
                                     << QStringLiteral("?height=abc") << QString();
+    QTest::newRow("invalid-retry") << QStringLiteral("mxc://example.org/abc123")
+                                   << QStringLiteral("?retry=-1") << QString();
+    QTest::newRow("invalid-enc") << QStringLiteral("mxc://example.org/abc123")
+                                 << QStringLiteral("?enc=!!!!") << QString();
     QTest::newRow("missing-question-mark") << QStringLiteral("mxc://example.org/abc123")
                                            << QStringLiteral("scale") << QString();
     QTest::newRow("query-fragment") << QStringLiteral("mxc://example.org/abc123")
@@ -174,6 +178,16 @@ MediaUrlUtilsTest::parseImageProviderId_data()
     QTest::newRow("port") << QStringLiteral("example.org:8448/abc123?radius=25")
                           << QStringLiteral("mxc://example.org:8448/abc123")
                           << QStringLiteral("radius=25");
+    QTest::newRow("retry") << QStringLiteral("example.org/abc123?retry=1")
+                           << QStringLiteral("mxc://example.org/abc123")
+                           << QStringLiteral("retry=1");
+    QTest::newRow("enc") << QStringLiteral("example.org/abc123?enc=AAAA")
+                         << QStringLiteral("mxc://example.org/abc123")
+                         << QStringLiteral("enc=AAAA");
+    QTest::newRow("all-options")
+      << QStringLiteral("example.org/abc123?scale&height=100&radius=25&retry=1&enc=AAAA")
+      << QStringLiteral("mxc://example.org/abc123")
+      << QStringLiteral("scale&height=100&radius=25&retry=1&enc=AAAA");
 }
 
 void
@@ -197,6 +211,11 @@ MediaUrlUtilsTest::parseImageProviderId()
     QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc?foo=bar")).has_value());
     QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc?height=999999")).has_value());
     QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc?scale=x")).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc?retry=-1")).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc?retry=x")).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc?enc=")).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc?enc=!!!!")).has_value());
+    QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/abc?")).has_value());
     QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/.")).has_value());
     QVERIFY(!media_url::parseImageProviderId(QStringLiteral("example.org/..")).has_value());
 }

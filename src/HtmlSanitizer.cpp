@@ -553,12 +553,13 @@ serializeTag(QString &out, const ParsedTag &tag)
     for (const auto &attr : tag.attributes) {
         if (!isAllowedAttribute(tag.name, attr.name) || seen.contains(attr.name))
             continue;
-        seen.insert(attr.name);
 
         bool isBoolean = false;
         QString normalized;
         if (!normalizeAttribute(tag.name, attr, isBoolean, normalized))
             continue;
+
+        seen.insert(attr.name);
 
         out.append(' ');
         out.append(attr.name);
