@@ -254,7 +254,7 @@ onGuiThread(QPointer<T> context, F &&f)
 
     return [context, callback](auto &&...args) {
         auto task =
-          [context, callback, args = std::make_tuple(std::forward<decltype(args)>(args)...)]() {
+          [context, callback, args = std::make_tuple(std::forward<decltype(args)>(args)...)]() mutable {
               if (!context)
                   return;
               std::apply(

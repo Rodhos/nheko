@@ -80,7 +80,8 @@ suffixMap(media_filename::Kind kind)
         return file;
     }
 
-    return image;
+    static const QHash<QString, QString> empty;
+    return empty;
 }
 
 bool

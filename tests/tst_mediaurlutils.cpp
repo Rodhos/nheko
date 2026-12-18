@@ -178,6 +178,9 @@ MediaUrlUtilsTest::parseImageProviderId_data()
     QTest::newRow("port") << QStringLiteral("example.org:8448/abc123?radius=25")
                           << QStringLiteral("mxc://example.org:8448/abc123")
                           << QStringLiteral("radius=25");
+    QTest::newRow("ipv6") << QStringLiteral("[2001:db8::1]:8448/a-b_c.d~e?scale")
+                          << QStringLiteral("mxc://[2001:db8::1]:8448/a-b_c.d~e")
+                          << QStringLiteral("scale");
     QTest::newRow("retry") << QStringLiteral("example.org/abc123?retry=1")
                            << QStringLiteral("mxc://example.org/abc123")
                            << QStringLiteral("retry=1");
