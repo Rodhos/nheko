@@ -111,7 +111,7 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
     const auto imageUrl = QString::fromStdString(mtx::accessors::url(notification.event));
     if (allowShowingImages(notification) && media_url::isValidMxcUri(imageUrl) &&
         (mtx::accessors::msg_type(notification.event) == mtx::events::MessageType::Image ||
-         mtx::accessors::msg_type(notification.event) == mtx::events::MessageType::Image)) {
+         mtx::accessors::event_type(notification.event) == mtx::events::EventType::Sticker)) {
         MxcImageProvider::download(
           imageUrl.mid(6),
           QSize(200, 80),

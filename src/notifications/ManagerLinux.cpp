@@ -14,6 +14,7 @@
 #include <QRegularExpression>
 #include <QStringBuilder>
 #include <QTextDocumentFragment>
+#include <QUrl>
 
 #include <functional>
 #include <variant>
@@ -142,14 +143,17 @@ NotificationsManager::postNotification(const mtx::responses::Notification &notif
               imageUrl.mid(6),
               QSize(200, 80),
               [postNotif, notification, template_](QString, QSize, QImage, QString imgPath) {
-                  if (imgPath.isEmpty())
+                  if (imgPath.isEmpty()) {
                       postNotif(template_.arg(notificationBody(notification)));
-                  else
-                      postNotif(template_.arg(QStringLiteral("<br><img src=\"file:///") %
-                                              imgPath.toHtmlEscaped() % "\" alt=\"" %
-                                              utils::stripReplyFallbacks(notification.event, {}, {})
-                                                .quoted_body.toHtmlEscaped() %
-                                              "\">"));
+                  } else {
+                      const auto imageUri =
+                        QUrl::fromLocalFile(imgPath).toString(QUrl::FullyEncoded).toHtmlEscaped();
+                      postNotif(template_.arg(
+                        QStringLiteral("<br><img src=\"%1\" alt=\"%2\">")
+                          .arg(imageUri,
+                               utils::stripReplyFallbacks(notification.event, {}, {})
+                                 .quoted_body.toHtmlEscaped())));
+                  }
               },
               true,
               0,

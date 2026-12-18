@@ -151,6 +151,9 @@ Window {
     Item {
         anchors.fill: parent
 
+        TapHandler {
+            onTapped: imageOverlay.close()
+        }
 
         PinchHandler {
             target: imgContainer
@@ -174,13 +177,6 @@ Window {
         HoverHandler {
             id: mouseArea
         }
-    }
-
-    // Close on a click anywhere except the buttons. It sits above the gesture
-    // layer so that a drag can still take over, but below the buttons.
-    MouseArea {
-        anchors.fill: parent
-        onClicked: imageOverlay.close()
     }
 
     Row {
