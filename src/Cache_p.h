@@ -4,7 +4,11 @@
 
 #pragma once
 
+#include <atomic>
+#include <functional>
+#include <memory>
 #include <optional>
+#include <vector>
 
 #include <QDateTime>
 #include <QString>
@@ -16,7 +20,9 @@
 #include <mtxclient/http/errors.hpp>
 
 #include "CacheCryptoStructs.h"
+#include "CacheKeys.h"
 #include "CacheStructs.h"
+#include "SerialWorker.h"
 
 namespace mtx::responses {
 struct Messages;
@@ -308,6 +314,44 @@ signals:
     void databaseReady();
 
 private:
+    struct PendingKeyQuery
+    {
+        quint64 id = 0;
+        std::function<void(const UserKeyCache &, const std::optional<mtx::http::ClientError> &)>
+          callback;
+    };
+
+    void startKeyWorker();
+    void stopKeyWorker();
+    bool postToKeyWorker(SerialWorker::Task task);
+    void waitForKeyWorkerIdle();
+
+    std::vector<std::string> updateUserKeysOnWorker(
+      const std::string &sync_token,
+      const mtx::responses::QueryKeys &keyQuery,
+      const cache_keys::VerificationContext &context);
+    void continueQueryKeys(const std::string &user_id,
+                           const std::optional<UserKeyCache> &cache,
+                           std::function<void(const UserKeyCache &,
+                                              const std::optional<mtx::http::ClientError> &)> cb);
+    void scheduleQueryKeysFinalize(const std::string &user_id);
+    void completeQueryKeys(const std::string &user_id, const UserKeyCache &keys);
+    void completeQueryKeysWithError(const std::string &user_id,
+                                    quint64 request_id,
+                                    const std::optional<mtx::http::ClientError> &err);
+
+    cache_keys::VerificationContext captureVerificationContext();
+    VerificationStatus verificationStatusWithContext_(
+      const std::string &user_id,
+      lmdb::txn &txn,
+      const cache_keys::VerificationContext &context);
+    VerificationStatus verificationStatusLocked(const std::string &user_id,
+                                                lmdb::txn &txn,
+                                                const cache_keys::VerificationContext &context);
+    crypto::Trust roomVerificationStatusWithContext_(
+      const std::string &room_id,
+      const cache_keys::VerificationContext &context);
+
     void loadSecretsFromStore(
       std::vector<std::pair<std::string, bool>> toLoad,
       std::function<void(const std::string &name, bool internal, const std::string &value)>
@@ -435,6 +479,10 @@ private:
     bool databaseReady_ = false;
 
     std::unique_ptr<CacheDb> db;
+    std::unique_ptr<SerialWorker> keyWorker_;
+    std::atomic<bool> keyWorkerStopping_{false};
+    std::map<std::string, std::vector<PendingKeyQuery>> pendingKeyQueries_;
+    quint64 nextKeyQueryId_ = 0;
 };
 
 namespace cache {

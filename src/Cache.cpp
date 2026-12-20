@@ -5,6 +5,7 @@
 #include "Cache.h"
 #include "Cache_p.h"
 
+#include <future>
 #include <stdexcept>
 #include <unordered_set>
 #include <variant>
@@ -18,6 +19,7 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QStandardPaths>
+#include <QThread>
 
 #if __has_include(<lmdbxx/lmdb++.h>)
 #include <lmdbxx/lmdb++.h>
@@ -129,7 +131,13 @@ struct CacheDb
     lmdb::dbi eventExpiryBgJob_;
 };
 
-Cache::~Cache() noexcept = default;
+Cache::~Cache() noexcept
+{
+    try {
+        stopKeyWorker();
+    } catch (...) {
+    }
+}
 
 static std::string
 combineOlmSessionKeyFromCurveAndSessionId(std::string_view curve25519, std::string_view session_id)
@@ -423,12 +431,14 @@ Cache::Cache(const QString &userId, QObject *parent)
   , localUserId_{userId}
   , db(std::make_unique<CacheDb>())
 {
-    connect(this, &Cache::userKeysUpdate, this, &Cache::updateUserKeys, Qt::QueuedConnection);
+    connect(this, &Cache::userKeysUpdate, this, &Cache::updateUserKeys, Qt::DirectConnection);
     connect(
       this,
       &Cache::verificationStatusChanged,
       this,
       [this](const std::string &u) {
+          if (!databaseReady_)
+              return;
           if (u == localUserId_.toStdString()) {
               auto status = verificationStatus(u);
               emit selfVerificationStatusChanged();
@@ -436,6 +446,79 @@ Cache::Cache(const QString &userId, QObject *parent)
       },
       Qt::QueuedConnection);
     setup();
+}
+
+void
+Cache::startKeyWorker()
+{
+    if (keyWorker_ && keyWorker_->isAccepting())
+        return;
+    if (keyWorker_)
+        keyWorker_->stop();
+    keyWorkerStopping_ = false;
+    keyWorker_ = std::make_unique<SerialWorker>();
+}
+
+void
+Cache::stopKeyWorker()
+{
+    keyWorkerStopping_ = true;
+    if (keyWorker_) {
+        keyWorker_->stop();
+        keyWorker_.reset();
+    }
+}
+
+bool
+Cache::postToKeyWorker(SerialWorker::Task task)
+{
+    if (!keyWorker_ || !keyWorker_->isAccepting())
+        return false;
+    return keyWorker_->post(std::move(task));
+}
+
+void
+Cache::waitForKeyWorkerIdle()
+{
+    if (QThread::currentThread() == this->thread() && keyWorker_ && keyWorker_->isAccepting() &&
+        !keyWorker_->isCurrentThread())
+        keyWorker_->waitForIdle();
+}
+
+template<typename Fn>
+static void
+postToGuiIfAvailable(QPointer<Cache> context, Fn &&fn)
+{
+    if (!QCoreApplication::instance())
+        return;
+    utils::onGuiThread(std::move(context), std::forward<Fn>(fn))();
+}
+
+template<typename Fn>
+static auto
+runOnSerialWorker(SerialWorker &worker, Fn &&fn) -> std::invoke_result_t<Fn>
+{
+    using Result = std::invoke_result_t<Fn>;
+    auto promise = std::make_shared<std::promise<Result>>();
+    auto future  = promise->get_future();
+
+    bool posted = worker.post([fn = std::forward<Fn>(fn), promise]() mutable {
+        try {
+            if constexpr (std::is_void_v<Result>) {
+                fn();
+                promise->set_value();
+            } else {
+                promise->set_value(fn());
+            }
+        } catch (...) {
+            promise->set_exception(std::current_exception());
+        }
+    });
+
+    if (!posted)
+        throw std::runtime_error("cache worker is not accepting tasks");
+
+    return future.get();
 }
 
 static QString
@@ -646,6 +729,8 @@ Cache::setup()
     [[maybe_unused]] auto userKeysDb     = getUserKeysDb(txn);
 
     txn.commit();
+
+    startKeyWorker();
 
     loadSecretsFromStore(
       {
@@ -1572,6 +1657,9 @@ Cache::nextBatchToken()
 void
 Cache::deleteData()
 {
+    stopKeyWorker();
+    pendingKeyQueries_.clear();
+
     if (this->databaseReady_) {
         this->databaseReady_ = false;
         // TODO: We need to remove the db->env_ while not accepting new requests.
@@ -2431,6 +2519,9 @@ Cache::saveStateEvent(lmdb::txn &txn,
 void
 Cache::saveState(const mtx::responses::Sync &res)
 try {
+    // Flush previously queued user key updates before this sync writes key state.
+    waitForKeyWorkerIdle();
+
     using namespace mtx::events;
     auto local_user_id = this->localUserId_.toStdString();
 
@@ -4945,6 +5036,22 @@ Cache::roomMembers(const std::string &room_id)
 crypto::Trust
 Cache::roomVerificationStatus(const std::string &room_id)
 {
+    auto context = captureVerificationContext();
+
+    if (QThread::currentThread() == this->thread() && keyWorker_ && keyWorker_->isAccepting() &&
+        !keyWorker_->isCurrentThread()) {
+        return runOnSerialWorker(*keyWorker_, [this, room_id, context] {
+            return roomVerificationStatusWithContext_(room_id, context);
+        });
+    }
+
+    return roomVerificationStatusWithContext_(room_id, context);
+}
+
+crypto::Trust
+Cache::roomVerificationStatusWithContext_(const std::string &room_id,
+                                          const cache_keys::VerificationContext &context)
+{
     crypto::Trust trust = crypto::Verified;
 
     try {
@@ -4957,7 +5064,7 @@ Cache::roomVerificationStatus(const std::string &room_id)
         std::string_view user_id, unused;
         auto cursor = lmdb::cursor::open(txn, db_);
         while (cursor.get(user_id, unused, MDB_NEXT)) {
-            auto verif = verificationStatus_(std::string(user_id), txn);
+            auto verif = verificationStatusWithContext_(std::string(user_id), txn, context);
             if (verif.unverified_device_count) {
                 trust = crypto::Unverified;
                 if (verif.verified_devices.empty() && verif.no_keys) {
@@ -5143,6 +5250,14 @@ from_json(const nlohmann::json &j, UserKeyCache &info)
 std::optional<UserKeyCache>
 Cache::userKeys(const std::string &user_id)
 {
+    if (QThread::currentThread() == this->thread() && keyWorker_ && keyWorker_->isAccepting() &&
+        !keyWorker_->isCurrentThread()) {
+        return runOnSerialWorker(*keyWorker_, [this, user_id]() -> std::optional<UserKeyCache> {
+            auto txn = ro_txn(db->env_);
+            return userKeys_(user_id, txn);
+        });
+    }
+
     auto txn = ro_txn(db->env_);
     return userKeys_(user_id, txn);
 }
@@ -5167,171 +5282,146 @@ Cache::userKeys_(const std::string &user_id, lmdb::txn &txn)
     }
 }
 
+cache_keys::VerificationContext
+Cache::captureVerificationContext()
+{
+    cache_keys::VerificationContext context;
+    context.local_user        = utils::localUser().toStdString();
+    context.local_device_id   = http::client()->device_id();
+    try {
+        context.local_ed25519_key = olm::client()->identity_keys().ed25519;
+    } catch (const std::exception &) {
+        context.local_ed25519_key = std::nullopt;
+    }
+    return context;
+}
+
 void
 Cache::updateUserKeys(const std::string &sync_token, const mtx::responses::QueryKeys &keyQuery)
 {
+    if (QThread::currentThread() != this->thread()) {
+        if (!QCoreApplication::instance())
+            return;
+        auto self = QPointer<Cache>(this);
+        utils::runOnGuiThread([self, sync_token, keyQuery]() {
+            if (self)
+                self->updateUserKeys(sync_token, keyQuery);
+        });
+        return;
+    }
+
+    if (!keyWorker_ || !keyWorker_->isAccepting())
+        return;
+
+    auto context = captureVerificationContext();
+    auto self    = QPointer<Cache>(this);
+    postToKeyWorker([this, self, sync_token, keyQuery, context]() mutable {
+        auto usersToNotify = updateUserKeysOnWorker(sync_token, keyQuery, context);
+        if (keyWorkerStopping_.load())
+            return;
+        postToGuiIfAvailable(
+          self, [usersToNotify = std::move(usersToNotify)](Cache *self) mutable {
+              if (!self->databaseReady_)
+                  return;
+              for (const auto &user : usersToNotify)
+                  emit self->verificationStatusChanged(user);
+          });
+    });
+}
+
+std::vector<std::string>
+Cache::updateUserKeysOnWorker(const std::string &sync_token,
+                              const mtx::responses::QueryKeys &keyQuery,
+                              const cache_keys::VerificationContext &context)
+{
+    auto updates = cache_keys::collectKeyUpdates(keyQuery);
+
     auto txn = lmdb::txn::begin(db->env_);
     auto db_ = getUserKeysDb(txn);
-
-    std::map<std::string, UserKeyCache> updates;
-
-    for (const auto &[user, keys] : keyQuery.device_keys)
-        updates[user].device_keys = keys;
-    for (const auto &[user, keys] : keyQuery.master_keys)
-        updates[user].master_keys = keys;
-    for (const auto &[user, keys] : keyQuery.user_signing_keys)
-        updates[user].user_signing_keys = keys;
-    for (const auto &[user, keys] : keyQuery.self_signing_keys)
-        updates[user].self_signing_keys = keys;
 
     for (auto &[user, update] : updates) {
         nhlog::db()->debug("Updated user keys: {}", user);
 
-        auto updateToWrite = update;
-
         std::string_view oldKeys;
-        auto res = db_.get(txn, user, oldKeys);
-
-        if (res) {
-            updateToWrite     = nlohmann::json::parse(oldKeys).get<UserKeyCache>();
-            auto last_changed = updateToWrite.last_changed;
-            // skip if we are tracking this and expect it to be up to date with the last
-            // sync token
-            if (!last_changed.empty() && last_changed != sync_token) {
-                nhlog::db()->debug("Not storing update for user {}, because "
-                                   "last_changed {}, but we fetched update for {}",
-                                   user,
-                                   last_changed,
-                                   sync_token);
-                continue;
-            }
-
-            if (!updateToWrite.master_keys.keys.empty() &&
-                update.master_keys.keys != updateToWrite.master_keys.keys) {
-                nhlog::db()->debug("Master key of {} changed:\nold: {}\nnew: {}",
-                                   user,
-                                   updateToWrite.master_keys.keys.size(),
-                                   update.master_keys.keys.size());
-                updateToWrite.master_key_changed = true;
-            }
-
-            updateToWrite.master_keys       = update.master_keys;
-            updateToWrite.self_signing_keys = update.self_signing_keys;
-            updateToWrite.user_signing_keys = update.user_signing_keys;
-
-            auto oldDeviceKeys = std::move(updateToWrite.device_keys);
-            updateToWrite.device_keys.clear();
-
-            // Don't insert keys, which we have seen once already
-            for (const auto &[device_id, device_keys] : update.device_keys) {
-                if (oldDeviceKeys.count(device_id) &&
-                    oldDeviceKeys.at(device_id).keys == device_keys.keys) {
-                    // this is safe, since the keys are the same
-                    updateToWrite.device_keys[device_id] = device_keys;
-                } else {
-                    bool keyReused = false;
-                    for (const auto &[key_id, key] : device_keys.keys) {
-                        (void)key_id;
-                        if (updateToWrite.seen_device_keys.count(key)) {
-                            nhlog::crypto()->warn(
-                              "Key '{}' reused by ({}: {})", key, user, device_id);
-                            keyReused = true;
-                            break;
-                        }
-                        if (updateToWrite.seen_device_ids.count(device_id)) {
-                            nhlog::crypto()->warn("device_id '{}' reused by ({})", device_id, user);
-                            keyReused = true;
-                            break;
-                        }
-                    }
-
-                    if (!keyReused && !oldDeviceKeys.count(device_id)) {
-                        // ensure the key has a valid signature from itself
-                        std::string device_signing_key = "ed25519:" + device_keys.device_id;
-                        if (device_id != device_keys.device_id) {
-                            nhlog::crypto()->warn("device {}:{} has a different device id "
-                                                  "in the body: {}",
-                                                  user,
-                                                  device_id,
-                                                  device_keys.device_id);
-                            continue;
-                        }
-                        if (!device_keys.signatures.count(user) ||
-                            !device_keys.signatures.at(user).count(device_signing_key)) {
-                            nhlog::crypto()->warn("device {}:{} has no signature", user, device_id);
-                            continue;
-                        }
-                        if (!device_keys.keys.count(device_signing_key) ||
-                            !device_keys.keys.count("curve25519:" + device_id)) {
-                            nhlog::crypto()->warn(
-                              "Device key has no curve25519 or ed25519 key  {}:{}",
-                              user,
-                              device_id);
-                            continue;
-                        }
-
-                        if (!mtx::crypto::ed25519_verify_signature(
-                              device_keys.keys.at(device_signing_key),
-                              nlohmann::json(device_keys),
-                              device_keys.signatures.at(user).at(device_signing_key))) {
-                            nhlog::crypto()->warn(
-                              "device {}:{} has an invalid signature", user, device_id);
-                            continue;
-                        }
-
-                        updateToWrite.device_keys[device_id] = device_keys;
-                    }
-                }
-
-                for (const auto &[key_id, key] : device_keys.keys) {
-                    (void)key_id;
-                    updateToWrite.seen_device_keys.insert(key);
-                }
-                updateToWrite.seen_device_ids.insert(device_id);
-            }
+        std::optional<UserKeyCache> existing;
+        if (db_.get(txn, user, oldKeys)) {
+            existing = nlohmann::json::parse(oldKeys).get<UserKeyCache>();
         }
-        updateToWrite.updated_at = sync_token;
-        db_.put(txn, user, nlohmann::json(updateToWrite).dump());
+
+        auto updateToWrite =
+          cache_keys::applyKeyUpdate(user, sync_token, update, existing);
+        if (!updateToWrite)
+            continue;
+
+        db_.put(txn, user, nlohmann::json(*updateToWrite).dump());
     }
 
     txn.commit();
 
-    std::map<std::string, VerificationStatus> tmp;
-    const auto local_user = utils::localUser().toStdString();
-
+    std::vector<std::string> usersToNotify;
     {
         std::unique_lock<std::mutex> lock(verification_storage.verification_storage_mtx);
+        std::map<std::string, VerificationStatus> tmp;
+
         for (auto &[user_id, update] : updates) {
             (void)update;
-            if (user_id == local_user) {
+            if (user_id == context.local_user) {
                 std::swap(tmp, verification_storage.status);
             } else {
                 verification_storage.status.erase(user_id);
             }
         }
-    }
 
-    for (auto &[user_id, update] : updates) {
-        (void)update;
-        if (user_id == local_user) {
-            for (const auto &[user, status] : tmp) {
-                (void)status;
-                emit verificationStatusChanged(user);
+        for (auto &[user_id, update] : updates) {
+            (void)update;
+            if (user_id == context.local_user) {
+                for (const auto &[user, status] : tmp) {
+                    (void)status;
+                    usersToNotify.push_back(user);
+                }
+            } else {
+                usersToNotify.push_back(user_id);
             }
-        } else {
-            emit verificationStatusChanged(user_id);
+        }
+
+        if (!usersToNotify.empty()) {
+            try {
+                auto readTxn = ro_txn(db->env_);
+                for (const auto &user : usersToNotify)
+                    verificationStatusLocked(user, readTxn, context);
+            } catch (std::exception &e) {
+                nhlog::db()->error("Failed to update verification status: {}", e.what());
+            }
         }
     }
+
+    return usersToNotify;
 }
 
 void
 Cache::markUserKeysOutOfDate(const std::vector<std::string> &user_ids)
 {
-    auto currentBatchToken = nextBatchToken();
-    auto txn               = lmdb::txn::begin(db->env_);
-    auto db_               = getUserKeysDb(txn);
-    markUserKeysOutOfDate(txn, db_, user_ids, currentBatchToken);
-    txn.commit();
+    if (QThread::currentThread() != this->thread()) {
+        if (!QCoreApplication::instance())
+            return;
+        auto self = QPointer<Cache>(this);
+        utils::runOnGuiThread([self, user_ids]() {
+            if (self)
+                self->markUserKeysOutOfDate(user_ids);
+        });
+        return;
+    }
+
+    if (!keyWorker_ || !keyWorker_->isAccepting())
+        return;
+
+    postToKeyWorker([this, user_ids]() {
+        auto currentBatchToken = nextBatchToken();
+        auto txn               = lmdb::txn::begin(db->env_);
+        auto db_               = getUserKeysDb(txn);
+        markUserKeysOutOfDate(txn, db_, user_ids, currentBatchToken);
+        txn.commit();
+    });
 }
 
 void
@@ -5381,9 +5471,11 @@ Cache::markUserKeysOutOfDate(lmdb::txn &txn,
                       return;
                   }
 
-                  utils::onGuiThread(self, [sync_token, keys](Cache *self) {
+                  postToGuiIfAvailable(self, [sync_token, keys](Cache *self) {
+                      if (!self->databaseReady_)
+                          return;
                       emit self->userKeysUpdate(sync_token, keys);
-                  })();
+                  });
               });
             query.device_keys.clear();
         }
@@ -5401,9 +5493,11 @@ Cache::markUserKeysOutOfDate(lmdb::txn &txn,
                   return;
               }
 
-              utils::onGuiThread(self, [sync_token, keys](Cache *self) {
+              postToGuiIfAvailable(self, [sync_token, keys](Cache *self) {
+                  if (!self->databaseReady_)
+                      return;
                   emit self->userKeysUpdate(sync_token, keys);
-              })();
+              });
           });
 }
 
@@ -5411,6 +5505,17 @@ void
 Cache::query_keys(const std::string &user_id,
                   std::function<void(const UserKeyCache &, mtx::http::RequestErr)> cb)
 {
+    if (QThread::currentThread() != this->thread()) {
+        if (!QCoreApplication::instance())
+            return;
+        auto self = QPointer<Cache>(this);
+        utils::runOnGuiThread([self, user_id, cb = std::move(cb)]() mutable {
+            if (self)
+                self->query_keys(user_id, std::move(cb));
+        });
+        return;
+    }
+
     if (user_id.size() > 255) {
         nhlog::db()->debug("Skipping device key query for user with invalid mxid: {}", user_id);
 
@@ -5420,64 +5525,150 @@ Cache::query_keys(const std::string &user_id,
         return;
     }
 
+    if (!keyWorker_ || !keyWorker_->isAccepting())
+        return;
+
+    auto self = QPointer<Cache>(this);
+    postToKeyWorker([this, self, user_id, cb = std::move(cb)]() mutable {
+        std::optional<UserKeyCache> cache;
+        {
+            auto txn = ro_txn(db->env_);
+            cache    = userKeys_(user_id, txn);
+        }
+
+        if (keyWorkerStopping_.load())
+            return;
+        postToGuiIfAvailable(
+          self, [user_id, cache, cb = std::move(cb)](Cache *self) mutable {
+              if (!self->databaseReady_)
+                  return;
+              self->continueQueryKeys(user_id, cache, std::move(cb));
+          });
+    });
+}
+
+void
+Cache::continueQueryKeys(
+  const std::string &user_id,
+  const std::optional<UserKeyCache> &cache_,
+  std::function<void(const UserKeyCache &, mtx::http::RequestErr)> cb)
+{
     mtx::requests::QueryKeys req;
     std::string last_changed;
-    {
-        auto txn    = ro_txn(db->env_);
-        auto cache_ = userKeys_(user_id, txn);
 
-        if (cache_.has_value()) {
-            if (cache_->updated_at == cache_->last_changed) {
-                cb(cache_.value(), {});
-                return;
-            } else
-                nhlog::db()->info("Keys outdated for {}: {} vs {}",
-                                  user_id,
-                                  cache_->updated_at,
-                                  cache_->last_changed);
+    if (cache_.has_value()) {
+        if (cache_->updated_at == cache_->last_changed) {
+            cb(cache_.value(), {});
+            return;
         } else
-            nhlog::db()->info("No keys found for {}", user_id);
+            nhlog::db()->info("Keys outdated for {}: {} vs {}",
+                              user_id,
+                              cache_->updated_at,
+                              cache_->last_changed);
+    } else
+        nhlog::db()->info("No keys found for {}", user_id);
 
-        req.device_keys[user_id] = {};
+    req.device_keys[user_id] = {};
 
-        if (cache_)
-            last_changed = cache_->last_changed;
-        req.token = last_changed;
-    }
+    if (cache_)
+        last_changed = cache_->last_changed;
+    req.token = last_changed;
 
-    // use context object so that we can disconnect again
-    QObject *context{new QObject(this)};
-    QObject::connect(
-      this,
-      &Cache::userKeysUpdateFinalize,
-      context,
-      [cb, user_id, context_ = context, this](std::string updated_user) mutable {
-          if (user_id == updated_user) {
-              context_->deleteLater();
-              auto txn  = ro_txn(db->env_);
-              auto keys = this->userKeys_(user_id, txn);
-              cb(keys.value_or(UserKeyCache{}), {});
-          }
-      },
-      Qt::QueuedConnection);
+    const auto requestId = nextKeyQueryId_++;
+    pendingKeyQueries_[user_id].push_back({requestId, std::move(cb)});
 
+    auto self = QPointer<Cache>(this);
     http::client()->query_keys(
       req,
-      [cb, user_id, last_changed, self = QPointer<Cache>(this)](
-        const mtx::responses::QueryKeys &res, mtx::http::RequestErr err) {
+      [self, user_id, last_changed, requestId](const mtx::responses::QueryKeys &res,
+                                               mtx::http::RequestErr err) {
           if (err) {
               nhlog::net()->warn("failed to query device keys: {},{}",
                                  mtx::errors::to_string(err->matrix_error.errcode),
                                  static_cast<int>(err->status_code));
-              utils::onGuiThread(self, [cb, err](Cache *) { cb({}, err); })();
+              postToGuiIfAvailable(self, [user_id, requestId, err](Cache *self) {
+                  if (!self->databaseReady_)
+                      return;
+                  self->completeQueryKeysWithError(user_id, requestId, err);
+              });
               return;
           }
 
-          utils::onGuiThread(self, [last_changed, res, user_id](Cache *self) {
+          postToGuiIfAvailable(self, [last_changed, res, user_id](Cache *self) {
+              if (!self->databaseReady_)
+                  return;
               emit self->userKeysUpdate(last_changed, res);
-              emit self->userKeysUpdateFinalize(user_id);
-          })();
+              self->scheduleQueryKeysFinalize(user_id);
+          });
       });
+}
+
+void
+Cache::scheduleQueryKeysFinalize(const std::string &user_id)
+{
+    if (!keyWorker_ || !keyWorker_->isAccepting())
+        return;
+
+    auto self = QPointer<Cache>(this);
+    postToKeyWorker([this, self, user_id]() {
+        std::optional<UserKeyCache> keys;
+        try {
+            auto txn = ro_txn(db->env_);
+            keys     = userKeys_(user_id, txn);
+        } catch (const std::exception &e) {
+            nhlog::db()->error("Failed to read user keys for {}: {}", user_id, e.what());
+        }
+
+        if (keyWorkerStopping_.load())
+            return;
+
+        auto cache = keys.value_or(UserKeyCache{});
+        postToGuiIfAvailable(
+          self, [user_id, cache = std::move(cache)](Cache *self) mutable {
+              if (!self->databaseReady_)
+                  return;
+              self->completeQueryKeys(user_id, cache);
+          });
+    });
+}
+
+void
+Cache::completeQueryKeys(const std::string &user_id, const UserKeyCache &keys)
+{
+    std::vector<PendingKeyQuery> pending;
+    if (auto it = pendingKeyQueries_.find(user_id); it != pendingKeyQueries_.end()) {
+        pending = std::move(it->second);
+        pendingKeyQueries_.erase(it);
+    }
+
+    emit userKeysUpdateFinalize(user_id);
+
+    for (auto &query : pending)
+        query.callback(keys, {});
+}
+
+void
+Cache::completeQueryKeysWithError(const std::string &user_id,
+                                  quint64 request_id,
+                                  const std::optional<mtx::http::ClientError> &err)
+{
+    auto it = pendingKeyQueries_.find(user_id);
+    if (it == pendingKeyQueries_.end())
+        return;
+
+    auto &queries = it->second;
+    auto queryIt  = std::find_if(queries.begin(), queries.end(), [request_id](const auto &query) {
+        return query.id == request_id;
+    });
+    if (queryIt == queries.end())
+        return;
+
+    auto callback = std::move(queryIt->callback);
+    queries.erase(queryIt);
+    if (queries.empty())
+        pendingKeyQueries_.erase(it);
+
+    callback(UserKeyCache{}, err);
 }
 
 void
@@ -5621,6 +5812,23 @@ Cache::markDeviceUnverified(const std::string &user_id, const std::string &key)
 VerificationStatus
 Cache::verificationStatus(const std::string &user_id)
 {
+    {
+        std::unique_lock<std::mutex> lock(verification_storage.verification_storage_mtx);
+        if (auto it = verification_storage.status.find(user_id);
+            it != verification_storage.status.end())
+            return it->second;
+    }
+
+    if (QThread::currentThread() == this->thread() && keyWorker_ && keyWorker_->isAccepting() &&
+        !keyWorker_->isCurrentThread()) {
+        auto context = captureVerificationContext();
+        return runOnSerialWorker(*keyWorker_, [this, user_id, context] {
+            std::unique_lock<std::mutex> lock(verification_storage.verification_storage_mtx);
+            auto txn = ro_txn(db->env_);
+            return verificationStatusLocked(user_id, txn, context);
+        });
+    }
+
     auto txn = ro_txn(db->env_);
     return verificationStatus_(user_id, txn);
 }
@@ -5628,136 +5836,46 @@ Cache::verificationStatus(const std::string &user_id)
 VerificationStatus
 Cache::verificationStatus_(const std::string &user_id, lmdb::txn &txn)
 {
+    {
+        std::unique_lock<std::mutex> lock(verification_storage.verification_storage_mtx);
+        if (auto it = verification_storage.status.find(user_id);
+            it != verification_storage.status.end())
+            return it->second;
+    }
+
+    auto context = captureVerificationContext();
+    return verificationStatusWithContext_(user_id, txn, context);
+}
+
+VerificationStatus
+Cache::verificationStatusWithContext_(const std::string &user_id,
+                                      lmdb::txn &txn,
+                                      const cache_keys::VerificationContext &context)
+{
     std::unique_lock<std::mutex> lock(verification_storage.verification_storage_mtx);
-    if (verification_storage.status.count(user_id))
-        return verification_storage.status.at(user_id);
+    return verificationStatusLocked(user_id, txn, context);
+}
 
-    VerificationStatus status;
+VerificationStatus
+Cache::verificationStatusLocked(const std::string &user_id,
+                                lmdb::txn &txn,
+                                const cache_keys::VerificationContext &context)
+{
+    if (auto it = verification_storage.status.find(user_id);
+        it != verification_storage.status.end())
+        return it->second;
 
-    // assume there is at least one unverified device until we have checked we have the device
-    // list for that user.
-    status.unverified_device_count = 1;
-    status.no_keys                 = true;
+    auto verifCache = verificationCache(user_id, txn);
+    auto ourKeys    = userKeys_(context.local_user, txn);
+    auto theirKeys  = userKeys_(user_id, txn);
 
-    if (auto verifCache = verificationCache(user_id, txn)) {
-        status.verified_devices = verifCache->device_verified;
-    }
+    auto result = cache_keys::computeVerificationStatus(
+      user_id, context, ourKeys, theirKeys, verifCache);
 
-    const auto local_user = utils::localUser().toStdString();
+    if (result.cacheable)
+        verification_storage.status[user_id] = result.status;
 
-    crypto::Trust trustlevel = crypto::Trust::Unverified;
-    if (user_id == local_user) {
-        status.verified_devices.insert(http::client()->device_id());
-        trustlevel = crypto::Trust::Verified;
-    }
-
-    auto verifyAtLeastOneSig = [](const auto &toVerif,
-                                  const std::map<std::string, std::string> &keys,
-                                  const std::string &keyOwner) {
-        if (!toVerif.signatures.count(keyOwner))
-            return false;
-
-        for (const auto &[key_id, signature] : toVerif.signatures.at(keyOwner)) {
-            if (!keys.count(key_id))
-                continue;
-
-            if (mtx::crypto::ed25519_verify_signature(
-                  keys.at(key_id), nlohmann::json(toVerif), signature))
-                return true;
-        }
-        return false;
-    };
-
-    auto updateUnverifiedDevices = [&status](auto &theirDeviceKeys) {
-        int currentVerifiedDevices = 0;
-        for (const auto &device_id : status.verified_devices) {
-            if (theirDeviceKeys.count(device_id))
-                currentVerifiedDevices++;
-        }
-        status.unverified_device_count =
-          static_cast<int>(theirDeviceKeys.size()) - currentVerifiedDevices;
-    };
-
-    try {
-        // for local user verify this device_key -> our master_key -> our self_signing_key
-        // -> our device_keys
-        //
-        // for other user verify this device_key -> our master_key -> our user_signing_key
-        // -> their master_key -> their self_signing_key -> their device_keys
-        //
-        // This means verifying the other user adds 2 extra steps,verifying our user_signing
-        // key and their master key
-        auto ourKeys   = userKeys_(local_user, txn);
-        auto theirKeys = userKeys_(user_id, txn);
-        if (theirKeys)
-            status.no_keys = false;
-
-        if (!ourKeys || !theirKeys) {
-            verification_storage.status[user_id] = status;
-            return status;
-        }
-
-        // Update verified devices count to count without cross-signing
-        updateUnverifiedDevices(theirKeys->device_keys);
-
-        {
-            auto &mk           = ourKeys->master_keys;
-            std::string dev_id = "ed25519:" + http::client()->device_id();
-            if (!mk.signatures.count(local_user) || !mk.signatures.at(local_user).count(dev_id) ||
-                !mtx::crypto::ed25519_verify_signature(olm::client()->identity_keys().ed25519,
-                                                       nlohmann::json(mk),
-                                                       mk.signatures.at(local_user).at(dev_id))) {
-                nhlog::crypto()->debug("We have not verified our own master key");
-                verification_storage.status[user_id] = status;
-                return status;
-            }
-        }
-
-        auto master_keys = ourKeys->master_keys.keys;
-
-        if (user_id != local_user) {
-            bool theirMasterKeyVerified =
-              verifyAtLeastOneSig(ourKeys->user_signing_keys, master_keys, local_user) &&
-              verifyAtLeastOneSig(
-                theirKeys->master_keys, ourKeys->user_signing_keys.keys, local_user);
-
-            if (theirMasterKeyVerified)
-                trustlevel = crypto::Trust::Verified;
-            else if (!theirKeys->master_key_changed)
-                trustlevel = crypto::Trust::TOFU;
-            else {
-                verification_storage.status[user_id] = status;
-                return status;
-            }
-
-            master_keys = theirKeys->master_keys.keys;
-        }
-
-        status.user_verified = trustlevel;
-
-        verification_storage.status[user_id] = status;
-        if (!verifyAtLeastOneSig(theirKeys->self_signing_keys, master_keys, user_id))
-            return status;
-
-        for (const auto &[device, device_key] : theirKeys->device_keys) {
-            (void)device;
-            try {
-                auto identkey = device_key.keys.at("curve25519:" + device_key.device_id);
-                if (verifyAtLeastOneSig(device_key, theirKeys->self_signing_keys.keys, user_id)) {
-                    status.verified_devices.insert(device_key.device_id);
-                    status.verified_device_keys[identkey] = trustlevel;
-                }
-            } catch (...) {
-            }
-        }
-
-        updateUnverifiedDevices(theirKeys->device_keys);
-        verification_storage.status[user_id] = status;
-        return status;
-    } catch (std::exception &e) {
-        nhlog::db()->error("Failed to calculate verification status of {}: {}", user_id, e.what());
-        return status;
-    }
+    return result.status;
 }
 
 void

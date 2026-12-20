@@ -79,3 +79,39 @@ target_include_directories(tst_htmlsanitizer PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(tst_htmlsanitizer PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME tst_htmlsanitizer COMMAND tst_htmlsanitizer)
+
+add_executable(tst_cachekeys
+    tst_cachekeys.cpp
+    ${CMAKE_SOURCE_DIR}/src/CacheKeys.cpp
+    ${CMAKE_SOURCE_DIR}/src/CacheCryptoStructs.cpp
+    ${CMAKE_SOURCE_DIR}/src/Logging.cpp
+)
+
+set_target_properties(tst_cachekeys PROPERTIES AUTOMOC ON)
+
+target_include_directories(tst_cachekeys PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_BINARY_DIR}
+)
+
+target_link_libraries(tst_cachekeys PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Test MatrixClient::MatrixClient)
+
+add_test(NAME tst_cachekeys COMMAND tst_cachekeys)
+
+add_executable(tst_serialworker
+    tst_serialworker.cpp
+    ${CMAKE_SOURCE_DIR}/src/SerialWorker.cpp
+    ${CMAKE_SOURCE_DIR}/src/GuiThread.cpp
+    ${CMAKE_SOURCE_DIR}/src/Logging.cpp
+)
+
+set_target_properties(tst_serialworker PROPERTIES AUTOMOC ON)
+
+target_include_directories(tst_serialworker PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_BINARY_DIR}
+)
+
+target_link_libraries(tst_serialworker PRIVATE Qt6::Core Qt6::Gui Qt6::Test MatrixClient::MatrixClient)
+
+add_test(NAME tst_serialworker COMMAND tst_serialworker)
