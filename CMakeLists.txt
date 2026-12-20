@@ -467,6 +467,8 @@ set(SRC_FILES
     src/Cache.h
     src/CacheCryptoStructs.cpp
     src/CacheCryptoStructs.h
+    src/CacheKeys.cpp
+    src/CacheKeys.h
     src/CacheStructs.h
     src/Cache_p.h
     src/ChatPage.cpp
@@ -475,6 +477,8 @@ set(SRC_FILES
     src/Clipboard.h
     src/ColorImageProvider.cpp
     src/ColorImageProvider.h
+    src/SerialWorker.cpp
+    src/SerialWorker.h
     src/CombinedImagePackModel.cpp
     src/CombinedImagePackModel.h
     src/GridImagePackModel.cpp

@@ -1552,10 +1552,11 @@ send_encrypted_to_device_messages(const std::map<std::string, std::vector<std::s
     if (!keysToQuery.empty()) {
         mtx::requests::QueryKeys req;
         req.device_keys = keysToQuery;
+        auto cacheGuard = QPointer<Cache>(cache::client());
         http::client()->query_keys(
           req,
-          [ev_json, BindPks, our_curve](const mtx::responses::QueryKeys &res,
-                                        mtx::http::RequestErr err) {
+          [ev_json, BindPks, our_curve, cacheGuard](const mtx::responses::QueryKeys &res,
+                                                    mtx::http::RequestErr err) {
               if (err) {
                   nhlog::net()->warn("failed to query device keys: {} {}",
                                      err->matrix_error.error,
@@ -1565,7 +1566,10 @@ send_encrypted_to_device_messages(const std::map<std::string, std::vector<std::s
 
               nhlog::net()->info("queried keys");
 
-              cache::client()->updateUserKeys(cache::nextBatchToken(), res);
+              utils::onGuiThread(
+                cacheGuard, [](Cache *self, const mtx::responses::QueryKeys &keys) {
+                    self->updateUserKeys(self->nextBatchToken(), keys);
+                })(res);
 
               mtx::requests::ClaimKeys claim_keys;
 
