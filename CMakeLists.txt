@@ -533,10 +533,13 @@ set(SRC_FILES
     src/UserSettingsPage.h
     src/UsersModel.cpp
     src/UsersModel.h
+    src/MediaActions.cpp
+    src/MediaActions.h
     src/MediaFileUtils.cpp
     src/MediaFileUtils.h
     src/MediaFilenameUtils.cpp
     src/MediaFilenameUtils.h
+    src/MediaImageUtils.cpp
     src/MediaUrlUtils.cpp
     src/MediaUrlUtils.h
     src/HtmlSanitizer.cpp

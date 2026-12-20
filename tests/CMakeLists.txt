@@ -115,3 +115,62 @@ target_include_directories(tst_serialworker PRIVATE
 target_link_libraries(tst_serialworker PRIVATE Qt6::Core Qt6::Gui Qt6::Test MatrixClient::MatrixClient)
 
 add_test(NAME tst_serialworker COMMAND tst_serialworker)
+
+add_executable(tst_mediaactions
+    tst_mediaactions.cpp
+    TestMatrixClient.cpp
+    ${CMAKE_SOURCE_DIR}/src/MediaActions.cpp
+    ${CMAKE_SOURCE_DIR}/src/MediaFileUtils.cpp
+    ${CMAKE_SOURCE_DIR}/src/MediaFilenameUtils.cpp
+    ${CMAKE_SOURCE_DIR}/src/MediaUrlUtils.cpp
+    ${CMAKE_SOURCE_DIR}/src/EventAccessors.cpp
+    ${CMAKE_SOURCE_DIR}/src/MediaImageUtils.cpp
+    ${CMAKE_SOURCE_DIR}/src/Logging.cpp
+    ${CMAKE_SOURCE_DIR}/src/GuiThread.cpp
+)
+
+set_target_properties(tst_mediaactions PROPERTIES AUTOMOC ON)
+
+target_include_directories(tst_mediaactions PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_BINARY_DIR}
+)
+
+target_link_libraries(tst_mediaactions PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Network
+    Qt6::Test
+    MatrixClient::MatrixClient
+)
+
+add_test(NAME tst_mediaactions COMMAND tst_mediaactions)
+
+add_executable(tst_mxcimageprovider
+    tst_mxcimageprovider.cpp
+    TestMatrixClient.cpp
+    ${CMAKE_SOURCE_DIR}/src/MxcImageProvider.cpp
+    ${CMAKE_SOURCE_DIR}/src/MediaFileUtils.cpp
+    ${CMAKE_SOURCE_DIR}/src/MediaUrlUtils.cpp
+    ${CMAKE_SOURCE_DIR}/src/MediaImageUtils.cpp
+    ${CMAKE_SOURCE_DIR}/src/Logging.cpp
+)
+
+set_target_properties(tst_mxcimageprovider PROPERTIES AUTOMOC ON)
+
+target_include_directories(tst_mxcimageprovider PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_BINARY_DIR}
+)
+
+target_link_libraries(tst_mxcimageprovider PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Network
+    Qt6::Quick
+    Qt6::Qml
+    Qt6::Test
+    MatrixClient::MatrixClient
+)
+
+add_test(NAME tst_mxcimageprovider COMMAND tst_mxcimageprovider)
