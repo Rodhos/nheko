@@ -96,7 +96,10 @@ ApplicationWindow {
     footer: DialogButtonBox {
         id: buttons
 
-        onAccepted: Nheko.logout()
+        onAccepted: {
+            logoutRoot.close()
+            Nheko.logout()
+        }
         onRejected: logoutRoot.close()
 
         Button {
