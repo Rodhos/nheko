@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <mtx/responses/crypto.hpp>
 
@@ -43,5 +44,44 @@ computeVerificationStatus(const std::string &user_id,
                           const std::optional<UserKeyCache> &ourKeys,
                           const std::optional<UserKeyCache> &theirKeys,
                           const std::optional<VerificationCache> &verification_cache);
+
+std::optional<UserKeyCache>
+filterVerifiedMemberKeys(const UserKeyCache &keys, const VerificationStatus &verification);
+
+enum class DeviceChange
+{
+    Verify,
+    Unverify,
+};
+
+enum class DeviceWriteResult
+{
+    AlreadyVerified,
+    Written,
+    Failed,
+};
+
+struct DeviceVerificationUpdatePlan
+{
+    bool skip             = false;
+    bool clearAllStatuses = false;
+    std::vector<std::string> usersToNotify;
+    std::vector<std::string> usersToPrecompute;
+};
+
+struct DeviceVerificationUpdateResult
+{
+    DeviceVerificationUpdatePlan plan;
+    bool precomputeAttempted = false;
+    bool precomputeSucceeded = false;
+    std::string precomputeError;
+};
+
+DeviceVerificationUpdatePlan
+planDeviceVerificationUpdate(DeviceChange change,
+                             const std::string &user_id,
+                             const std::string &local_user,
+                             DeviceWriteResult writeResult,
+                             const std::map<std::string, VerificationStatus> &cachedStatuses);
 
 }

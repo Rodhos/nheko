@@ -52,6 +52,9 @@ updateUserKeys(const std::string &sync_token, const mtx::responses::QueryKeys &k
 // device & user verification cache
 std::optional<VerificationStatus>
 verificationStatus(const std::string &user_id);
+//! If called from a non-GUI thread, the caller must keep Cache and its LMDB environment alive
+//! and avoid deleteData() until the call returns. Deferred GUI signals may be lost if Cache
+//! or the application goes away before GUI processes them.
 void
 markDeviceVerified(const std::string &user_id, const std::string &device);
 void
