@@ -69,6 +69,18 @@ makeKeyCache(const mtx::crypto::OlmClient::CrossSigningSetup &setup,
     cache.device_keys[device.device_id] = device;
     return cache;
 }
+
+mtx::crypto::DeviceKeys
+makeDeviceKeys(const std::string &user, const std::string &device, const std::string &curveKey = {})
+{
+    mtx::crypto::DeviceKeys keys;
+    keys.user_id                   = user;
+    keys.device_id                 = device;
+    keys.keys["ed25519:" + device] = "ed:" + device;
+    if (!curveKey.empty())
+        keys.keys["curve25519:" + device] = curveKey;
+    return keys;
+}
 }
 
 class CacheKeysTest : public QObject
@@ -83,6 +95,9 @@ private slots:
     void detectsMasterKeyChanges();
     void computesVerifiedStatusForOtherUser();
     void computesTofuAndChangedMasterKeyStatus();
+    void filtersVerifiedMemberKeys();
+    void filtersVerifiedMemberKeysPreservesMetadata();
+    void plansDeviceVerificationUpdates();
 };
 
 void
@@ -278,6 +293,177 @@ CacheKeysTest::computesTofuAndChangedMasterKeyStatus()
     QVERIFY(changed.cacheable);
     QCOMPARE(changed.status.user_verified, crypto::Trust::Unverified);
     QVERIFY(changed.status.unverified_device_count > 0);
+}
+
+void
+CacheKeysTest::filtersVerifiedMemberKeys()
+{
+    const std::string user = "@bob:example.org";
+
+    UserKeyCache keys;
+    keys.device_keys["VERIFIED"]           = makeDeviceKeys(user, "VERIFIED", "curve-verified");
+    keys.device_keys["TOFU"]               = makeDeviceKeys(user, "TOFU", "curve-tofu");
+    keys.device_keys["UNLISTED"]           = makeDeviceKeys(user, "UNLISTED", "curve-unlisted");
+    keys.device_keys["MISMATCH"]           = makeDeviceKeys(user, "MISMATCH", "curve-mismatch");
+    keys.device_keys["MISMATCH"].device_id = "OTHER";
+    keys.device_keys["NOCURVE"]            = makeDeviceKeys(user, "NOCURVE");
+
+    VerificationStatus status;
+    status.user_verified                          = crypto::Trust::Unverified;
+    status.verified_devices                       = {"VERIFIED"};
+    status.verified_device_keys["curve-verified"] = crypto::Trust::Verified;
+    status.verified_device_keys["curve-tofu"]     = crypto::Trust::TOFU;
+    status.verified_device_keys["curve-unlisted"] = crypto::Trust::Verified;
+    status.verified_device_keys["curve-mismatch"] = crypto::Trust::Verified;
+
+    // Unverified user with a verified device still passes the outer condition.
+    auto filtered = cache_keys::filterVerifiedMemberKeys(keys, status);
+    QVERIFY(filtered.has_value());
+    QCOMPARE(filtered->device_keys.size(), std::size_t(1));
+    QVERIFY(filtered->device_keys.count("VERIFIED"));
+
+    // Verified user without any verified device yields no entry.
+    VerificationStatus noDevices;
+    noDevices.user_verified = crypto::Trust::Verified;
+    QVERIFY(!cache_keys::filterVerifiedMemberKeys(keys, noDevices).has_value());
+
+    // User with neither outer condition yields no entry.
+    VerificationStatus none;
+    QVERIFY(!cache_keys::filterVerifiedMemberKeys(keys, none).has_value());
+
+    // Curve mismatch/id mismatch/unlisted device are filtered out; only valid devices remain.
+    VerificationStatus mixed;
+    mixed.user_verified                          = crypto::Trust::Verified;
+    mixed.verified_devices                       = {"VERIFIED", "TOFU", "MISMATCH"};
+    mixed.verified_device_keys["curve-verified"] = crypto::Trust::Verified;
+    mixed.verified_device_keys["curve-tofu"]     = crypto::Trust::TOFU;
+    mixed.verified_device_keys["curve-unlisted"] = crypto::Trust::Verified;
+    mixed.verified_device_keys["curve-mismatch"] = crypto::Trust::Verified;
+
+    auto mixedFiltered = cache_keys::filterVerifiedMemberKeys(keys, mixed);
+    QVERIFY(mixedFiltered.has_value());
+    QCOMPARE(mixedFiltered->device_keys.size(), std::size_t(1));
+    QVERIFY(mixedFiltered->device_keys.count("VERIFIED"));
+}
+
+void
+CacheKeysTest::filtersVerifiedMemberKeysPreservesMetadata()
+{
+    const std::string user = "@bob:example.org";
+
+    UserKeyCache keys;
+    keys.updated_at                             = "updated";
+    keys.last_changed                           = "changed";
+    keys.master_key_changed                     = true;
+    keys.seen_device_keys                       = {"seen-key"};
+    keys.seen_device_ids                        = {"seen-device"};
+    keys.master_keys.user_id                    = user;
+    keys.master_keys.keys["ed25519:master"]     = "master-key";
+    keys.user_signing_keys.keys["ed25519:user"] = "user-key";
+    keys.self_signing_keys.keys["ed25519:self"] = "self-key";
+    keys.device_keys["DEVICE"]                  = makeDeviceKeys(user, "DEVICE", "curve-device");
+
+    VerificationStatus status;
+    status.user_verified                        = crypto::Trust::Verified;
+    status.verified_devices                     = {"DEVICE"};
+    status.verified_device_keys["curve-device"] = crypto::Trust::Verified;
+
+    auto filtered = cache_keys::filterVerifiedMemberKeys(keys, status);
+    QVERIFY(filtered.has_value());
+    QVERIFY(!filtered->master_keys.keys.empty());
+    if (filtered->master_keys.keys.empty())
+        return;
+
+    QCOMPARE(filtered->updated_at, keys.updated_at);
+    QCOMPARE(filtered->last_changed, keys.last_changed);
+    QCOMPARE(filtered->master_key_changed, keys.master_key_changed);
+    QCOMPARE(filtered->seen_device_keys, keys.seen_device_keys);
+    QCOMPARE(filtered->seen_device_ids, keys.seen_device_ids);
+    QCOMPARE(filtered->master_keys.keys, keys.master_keys.keys);
+    QCOMPARE(filtered->user_signing_keys.keys, keys.user_signing_keys.keys);
+    QCOMPARE(filtered->self_signing_keys.keys, keys.self_signing_keys.keys);
+    QCOMPARE(filtered->device_keys.size(), std::size_t(1));
+    QVERIFY(filtered->device_keys.count("DEVICE"));
+}
+
+void
+CacheKeysTest::plansDeviceVerificationUpdates()
+{
+    const std::string local = "@local:example.org";
+    const std::string bob   = "@bob:example.org";
+    const std::string zoe   = "@zoe:example.org";
+
+    std::map<std::string, VerificationStatus> cached;
+    cached[bob]   = {};
+    cached[local] = {};
+    cached[zoe]   = {};
+
+    auto localVerify =
+      cache_keys::planDeviceVerificationUpdate(cache_keys::DeviceChange::Verify,
+                                               local,
+                                               local,
+                                               cache_keys::DeviceWriteResult::Written,
+                                               cached);
+    QVERIFY(!localVerify.skip);
+    QVERIFY(localVerify.clearAllStatuses);
+    QCOMPARE(localVerify.usersToNotify, (std::vector<std::string>{bob, local, zoe}));
+    QCOMPARE(localVerify.usersToPrecompute, (std::vector<std::string>{bob, local, zoe}));
+
+    auto localUnverify =
+      cache_keys::planDeviceVerificationUpdate(cache_keys::DeviceChange::Unverify,
+                                               local,
+                                               local,
+                                               cache_keys::DeviceWriteResult::Written,
+                                               cached);
+    QVERIFY(!localUnverify.skip);
+    QVERIFY(localUnverify.clearAllStatuses);
+    // Notification keeps the explicit local user even if it was already in the cache map.
+    QCOMPARE(localUnverify.usersToNotify, (std::vector<std::string>{bob, local, zoe, local}));
+    QCOMPARE(localUnverify.usersToPrecompute, (std::vector<std::string>{bob, local, zoe}));
+
+    std::map<std::string, VerificationStatus> cachedWithoutLocal;
+    cachedWithoutLocal[bob] = {};
+    cachedWithoutLocal[zoe] = {};
+
+    auto localUnverifyAbsent =
+      cache_keys::planDeviceVerificationUpdate(cache_keys::DeviceChange::Unverify,
+                                               local,
+                                               local,
+                                               cache_keys::DeviceWriteResult::Failed,
+                                               cachedWithoutLocal);
+    QVERIFY(!localUnverifyAbsent.skip);
+    QVERIFY(localUnverifyAbsent.clearAllStatuses);
+    QCOMPARE(localUnverifyAbsent.usersToNotify, (std::vector<std::string>{bob, zoe, local}));
+    QCOMPARE(localUnverifyAbsent.usersToPrecompute, (std::vector<std::string>{bob, zoe, local}));
+
+    auto remoteVerify = cache_keys::planDeviceVerificationUpdate(
+      cache_keys::DeviceChange::Verify, bob, local, cache_keys::DeviceWriteResult::Failed, cached);
+    QVERIFY(!remoteVerify.skip);
+    QVERIFY(!remoteVerify.clearAllStatuses);
+    QCOMPARE(remoteVerify.usersToNotify, (std::vector<std::string>{bob}));
+    QCOMPARE(remoteVerify.usersToPrecompute, (std::vector<std::string>{bob}));
+
+    auto remoteUnverify =
+      cache_keys::planDeviceVerificationUpdate(cache_keys::DeviceChange::Unverify,
+                                               bob,
+                                               local,
+                                               cache_keys::DeviceWriteResult::Failed,
+                                               cached);
+    QVERIFY(!remoteUnverify.skip);
+    QVERIFY(!remoteUnverify.clearAllStatuses);
+    QCOMPARE(remoteUnverify.usersToNotify, (std::vector<std::string>{bob}));
+    QCOMPARE(remoteUnverify.usersToPrecompute, (std::vector<std::string>{bob}));
+
+    auto alreadyVerified =
+      cache_keys::planDeviceVerificationUpdate(cache_keys::DeviceChange::Verify,
+                                               bob,
+                                               local,
+                                               cache_keys::DeviceWriteResult::AlreadyVerified,
+                                               cached);
+    QVERIFY(alreadyVerified.skip);
+    QVERIFY(!alreadyVerified.clearAllStatuses);
+    QVERIFY(alreadyVerified.usersToNotify.empty());
+    QVERIFY(alreadyVerified.usersToPrecompute.empty());
 }
 
 QTEST_GUILESS_MAIN(CacheKeysTest)

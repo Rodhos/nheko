@@ -5096,67 +5096,64 @@ Cache::roomVerificationStatusWithContext_(const std::string &room_id,
 std::map<std::string, std::optional<UserKeyCache>>
 Cache::getMembersWithKeys(const std::string &room_id, bool verified_only)
 {
-    std::string_view keys;
-
     try {
-        auto txn = ro_txn(db->env_);
-        std::map<std::string, std::optional<UserKeyCache>> members;
+        if (QThread::currentThread() == this->thread() && keyWorker_ && keyWorker_->isAccepting()) {
+            std::optional<cache_keys::VerificationContext> context;
+            if (verified_only)
+                context = captureVerificationContext();
 
-        auto db_    = getMembersDb(txn, room_id);
-        auto keysDb = getUserKeysDb(txn);
-
-        std::string_view user_id, unused;
-        auto cursor = lmdb::cursor::open(txn, db_);
-        while (cursor.get(user_id, unused, MDB_NEXT)) {
-            auto res = keysDb.get(txn, user_id, keys);
-
-            if (res) {
-                auto k = nlohmann::json::parse(keys).get<UserKeyCache>();
-                if (verified_only) {
-                    auto verif = verificationStatus_(std::string(user_id), txn);
-
-                    if (verif.user_verified == crypto::Trust::Verified ||
-                        !verif.verified_devices.empty()) {
-                        auto keyCopy = k;
-                        keyCopy.device_keys.clear();
-
-                        std::copy_if(
-                          k.device_keys.begin(),
-                          k.device_keys.end(),
-                          std::inserter(keyCopy.device_keys, keyCopy.device_keys.end()),
-                          [&verif](const auto &key) {
-                              auto curve25519 = key.second.keys.find("curve25519:" + key.first);
-                              if (curve25519 == key.second.keys.end())
-                                  return false;
-                              if (auto t = verif.verified_device_keys.find(curve25519->second);
-                                  t == verif.verified_device_keys.end() ||
-                                  t->second != crypto::Trust::Verified)
-                                  return false;
-
-                              return key.first == key.second.device_id &&
-                                     std::find(verif.verified_devices.begin(),
-                                               verif.verified_devices.end(),
-                                               key.first) != verif.verified_devices.end();
-                          });
-
-                        if (!keyCopy.device_keys.empty())
-                            members[std::string(user_id)] = std::move(keyCopy);
-                    }
-                } else {
-                    members[std::string(user_id)] = std::move(k);
-                }
-            } else {
-                if (!verified_only)
-                    members[std::string(user_id)] = {};
-            }
+            return runOnSerialWorker(*keyWorker_, [this, room_id, verified_only, context] {
+                auto txn = ro_txn(db->env_);
+                return getMembersWithKeysWithContext_(
+                  room_id, verified_only, txn, context ? &*context : nullptr);
+            });
         }
-        cursor.close();
 
-        return members;
+        auto txn = ro_txn(db->env_);
+        return getMembersWithKeysWithContext_(room_id, verified_only, txn, nullptr);
     } catch (std::exception &e) {
         nhlog::db()->debug("Error retrieving members: {}", e.what());
         return {};
     }
+}
+
+std::map<std::string, std::optional<UserKeyCache>>
+Cache::getMembersWithKeysWithContext_(const std::string &room_id,
+                                      bool verified_only,
+                                      lmdb::txn &txn,
+                                      const cache_keys::VerificationContext *context)
+{
+    std::string_view keys;
+    std::map<std::string, std::optional<UserKeyCache>> members;
+
+    auto db_    = getMembersDb(txn, room_id);
+    auto keysDb = getUserKeysDb(txn);
+
+    std::string_view user_id, unused;
+    auto cursor = lmdb::cursor::open(txn, db_);
+    while (cursor.get(user_id, unused, MDB_NEXT)) {
+        auto res = keysDb.get(txn, user_id, keys);
+
+        if (res) {
+            auto k = nlohmann::json::parse(keys).get<UserKeyCache>();
+            if (verified_only) {
+                auto verif = context
+                               ? verificationStatusWithContext_(std::string(user_id), txn, *context)
+                               : verificationStatus_(std::string(user_id), txn);
+
+                if (auto filtered = cache_keys::filterVerifiedMemberKeys(k, verif))
+                    members[std::string(user_id)] = std::move(*filtered);
+            } else {
+                members[std::string(user_id)] = std::move(k);
+            }
+        } else {
+            if (!verified_only)
+                members[std::string(user_id)] = {};
+        }
+    }
+    cursor.close();
+
+    return members;
 }
 
 QString
@@ -5721,92 +5718,179 @@ Cache::verificationCache(const std::string &user_id, lmdb::txn &txn)
 }
 
 void
-Cache::markDeviceVerified(const std::string &user_id, const std::string &key)
+Cache::emitVerificationStatusChanges(const std::vector<std::string> &users)
 {
+    for (const auto &user : users)
+        emit verificationStatusChanged(user);
+}
+
+cache_keys::DeviceVerificationUpdateResult
+Cache::applyDeviceVerificationChange(cache_keys::DeviceChange change,
+                                     const std::string &user_id,
+                                     const std::string &key,
+                                     const std::string &local_user,
+                                     bool allowPrecompute,
+                                     const cache_keys::VerificationContext *context)
+{
+    cache_keys::DeviceVerificationUpdateResult result;
+
+    std::string_view val;
+    bool alreadyVerified = false;
+    bool writeFailed      = false;
     {
-        std::string_view val;
-
-        auto txn = lmdb::txn::begin(db->env_);
-        auto db_ = getVerificationDb(txn);
-
         try {
+            auto txn = lmdb::txn::begin(db->env_);
+            auto db_ = getVerificationDb(txn);
+
             VerificationCache verified_state;
             auto res = db_.get(txn, user_id, val);
             if (res) {
                 verified_state = nlohmann::json::parse(val).get<VerificationCache>();
             }
 
-            for (const auto &device : verified_state.device_verified)
-                if (device == key)
-                    return;
+            if (change == cache_keys::DeviceChange::Verify) {
+                for (const auto &device : verified_state.device_verified) {
+                    if (device == key) {
+                        alreadyVerified = true;
+                        break;
+                    }
+                }
+            }
 
-            verified_state.device_verified.insert(key);
-            db_.put(txn, user_id, nlohmann::json(verified_state).dump());
-            txn.commit();
+            if (!alreadyVerified) {
+                if (change == cache_keys::DeviceChange::Verify)
+                    verified_state.device_verified.insert(key);
+                else
+                    verified_state.device_verified.erase(key);
+
+                db_.put(txn, user_id, nlohmann::json(verified_state).dump());
+                txn.commit();
+            }
         } catch (std::exception &) {
+            writeFailed = true;
         }
     }
 
-    const auto local_user = utils::localUser().toStdString();
-    std::map<std::string, VerificationStatus> tmp;
+    if (change == cache_keys::DeviceChange::Verify && alreadyVerified) {
+        result.plan.skip = true;
+        return result;
+    }
+
+    const auto writeResult = writeFailed ? cache_keys::DeviceWriteResult::Failed
+                                         : cache_keys::DeviceWriteResult::Written;
+
     {
         std::unique_lock<std::mutex> lock(verification_storage.verification_storage_mtx);
-        if (user_id == local_user) {
+
+        result.plan = cache_keys::planDeviceVerificationUpdate(
+          change, user_id, local_user, writeResult, verification_storage.status);
+
+        std::map<std::string, VerificationStatus> tmp;
+        if (result.plan.clearAllStatuses) {
             std::swap(tmp, verification_storage.status);
             verification_storage.status.clear();
         } else {
             verification_storage.status.erase(user_id);
         }
-    }
-    if (user_id == local_user) {
-        for (const auto &[user, status] : tmp) {
-            (void)status;
-            emit verificationStatusChanged(user);
+
+        if (allowPrecompute && context && !result.plan.usersToPrecompute.empty()) {
+            result.precomputeAttempted = true;
+            try {
+                auto readTxn = ro_txn(db->env_);
+                for (const auto &user : result.plan.usersToPrecompute)
+                    verificationStatusLocked(user, readTxn, *context);
+                result.precomputeSucceeded = true;
+            } catch (const std::exception &e) {
+                result.precomputeError = e.what();
+                nhlog::db()->error("Failed to update verification status: {}", e.what());
+            } catch (...) {
+                result.precomputeError = "unknown error";
+                nhlog::db()->error("Failed to update verification status: unknown error");
+            }
         }
-    } else {
-        emit verificationStatusChanged(user_id);
+    }
+
+    return result;
+}
+
+void
+Cache::markDeviceVerified(const std::string &user_id, const std::string &key)
+{
+    if (QThread::currentThread() == this->thread()) {
+        if (keyWorker_ && keyWorker_->isAccepting()) {
+            auto context = captureVerificationContext();
+            auto result  = runOnSerialWorker(
+              *keyWorker_, [this, user_id, key, context] {
+                  return applyDeviceVerificationChange(cache_keys::DeviceChange::Verify,
+                                                       user_id,
+                                                       key,
+                                                       context.local_user,
+                                                       true,
+                                                       &context);
+              });
+            emitVerificationStatusChanges(result.plan.usersToNotify);
+            return;
+        }
+
+        const auto local_user = utils::localUser().toStdString();
+        auto result           = applyDeviceVerificationChange(
+          cache_keys::DeviceChange::Verify, user_id, key, local_user, false, nullptr);
+        emitVerificationStatusChanges(result.plan.usersToNotify);
+        return;
+    }
+
+    const auto local_user = utils::localUser().toStdString();
+    auto result           = applyDeviceVerificationChange(
+      cache_keys::DeviceChange::Verify, user_id, key, local_user, false, nullptr);
+    if (!result.plan.usersToNotify.empty()) {
+        auto self = QPointer<Cache>(this);
+        postToGuiIfAvailable(
+          self, [users = std::move(result.plan.usersToNotify)](Cache *self) mutable {
+              if (!self->databaseReady_)
+                  return;
+              self->emitVerificationStatusChanges(users);
+          });
     }
 }
 
 void
 Cache::markDeviceUnverified(const std::string &user_id, const std::string &key)
 {
-    std::string_view val;
-
-    auto txn = lmdb::txn::begin(db->env_);
-    auto db_ = getVerificationDb(txn);
-
-    try {
-        VerificationCache verified_state;
-        auto res = db_.get(txn, user_id, val);
-        if (res) {
-            verified_state = nlohmann::json::parse(val).get<VerificationCache>();
+    if (QThread::currentThread() == this->thread()) {
+        if (keyWorker_ && keyWorker_->isAccepting()) {
+            auto context = captureVerificationContext();
+            auto result  = runOnSerialWorker(
+              *keyWorker_, [this, user_id, key, context] {
+                  return applyDeviceVerificationChange(cache_keys::DeviceChange::Unverify,
+                                                       user_id,
+                                                       key,
+                                                       context.local_user,
+                                                       true,
+                                                       &context);
+              });
+            emitVerificationStatusChanges(result.plan.usersToNotify);
+            return;
         }
 
-        verified_state.device_verified.erase(key);
-
-        db_.put(txn, user_id, nlohmann::json(verified_state).dump());
-        txn.commit();
-    } catch (std::exception &) {
+        const auto local_user = utils::localUser().toStdString();
+        auto result           = applyDeviceVerificationChange(
+          cache_keys::DeviceChange::Unverify, user_id, key, local_user, false, nullptr);
+        emitVerificationStatusChanges(result.plan.usersToNotify);
+        return;
     }
 
     const auto local_user = utils::localUser().toStdString();
-    std::map<std::string, VerificationStatus> tmp;
-    {
-        std::unique_lock<std::mutex> lock(verification_storage.verification_storage_mtx);
-        if (user_id == local_user) {
-            std::swap(tmp, verification_storage.status);
-        } else {
-            verification_storage.status.erase(user_id);
-        }
+    auto result           = applyDeviceVerificationChange(
+      cache_keys::DeviceChange::Unverify, user_id, key, local_user, false, nullptr);
+    if (!result.plan.usersToNotify.empty()) {
+        auto self = QPointer<Cache>(this);
+        postToGuiIfAvailable(
+          self, [users = std::move(result.plan.usersToNotify)](Cache *self) mutable {
+              if (!self->databaseReady_)
+                  return;
+              self->emitVerificationStatusChanges(users);
+          });
     }
-    if (user_id == local_user) {
-        for (const auto &[user, status] : tmp) {
-            (void)status;
-            emit verificationStatusChanged(user);
-        }
-    }
-    emit verificationStatusChanged(user_id);
 }
 
 VerificationStatus

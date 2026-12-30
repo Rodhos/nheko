@@ -52,6 +52,9 @@ public:
     mtx::events::presence::Presence presence(const std::string &user_id);
 
     // user cache stores user keys
+    //! Must run on the Cache/GUI thread. If called from another thread, the caller must keep
+    //! Cache and its LMDB environment alive and avoid deleteData() during the call; deferred GUI
+    //! signals use QPointer and may be lost if Cache or the application goes away first.
     std::map<std::string, std::optional<UserKeyCache>>
     getMembersWithKeys(const std::string &room_id, bool verified_only);
     void updateUserKeys(const std::string &sync_token, const mtx::responses::QueryKeys &keyQuery);
@@ -67,6 +70,9 @@ public:
     // device & user verification cache
     std::optional<UserKeyCache> userKeys(const std::string &user_id);
     VerificationStatus verificationStatus(const std::string &user_id);
+    //! If called from a non-GUI thread, the caller must keep Cache and its LMDB environment alive
+    //! and avoid deleteData() until the call returns. Deferred GUI signals may be lost if Cache
+    //! or the application goes away before GUI processes them.
     void markDeviceVerified(const std::string &user_id, const std::string &device);
     void markDeviceUnverified(const std::string &user_id, const std::string &device);
     crypto::Trust roomVerificationStatus(const std::string &room_id);
@@ -351,6 +357,20 @@ private:
     crypto::Trust roomVerificationStatusWithContext_(
       const std::string &room_id,
       const cache_keys::VerificationContext &context);
+
+    std::map<std::string, std::optional<UserKeyCache>> getMembersWithKeysWithContext_(
+      const std::string &room_id,
+      bool verified_only,
+      lmdb::txn &txn,
+      const cache_keys::VerificationContext *context);
+    cache_keys::DeviceVerificationUpdateResult applyDeviceVerificationChange(
+      cache_keys::DeviceChange change,
+      const std::string &user_id,
+      const std::string &key,
+      const std::string &local_user,
+      bool allowPrecompute,
+      const cache_keys::VerificationContext *context);
+    void emitVerificationStatusChanges(const std::vector<std::string> &users);
 
     void loadSecretsFromStore(
       std::vector<std::pair<std::string, bool>> toLoad,

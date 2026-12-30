@@ -4,6 +4,8 @@
 
 #include "CacheKeys.h"
 
+#include <algorithm>
+#include <set>
 #include <stdexcept>
 
 #include <nlohmann/json.hpp>
@@ -262,6 +264,87 @@ computeVerificationStatus(const std::string &user_id,
         result.cacheable = false;
         return result;
     }
+}
+
+std::optional<UserKeyCache>
+filterVerifiedMemberKeys(const UserKeyCache &keys, const VerificationStatus &verification)
+{
+    if (verification.user_verified != crypto::Trust::Verified &&
+        verification.verified_devices.empty())
+        return std::nullopt;
+
+    UserKeyCache filtered = keys;
+    filtered.device_keys.clear();
+
+    for (const auto &[device_id, device_keys] : keys.device_keys) {
+        auto curve25519 = device_keys.keys.find("curve25519:" + device_id);
+        if (curve25519 == device_keys.keys.end())
+            continue;
+
+        auto trust = verification.verified_device_keys.find(curve25519->second);
+        if (trust == verification.verified_device_keys.end() ||
+            trust->second != crypto::Trust::Verified)
+            continue;
+
+        if (device_id != device_keys.device_id)
+            continue;
+
+        if (std::find(verification.verified_devices.begin(),
+                      verification.verified_devices.end(),
+                      device_id) == verification.verified_devices.end())
+            continue;
+
+        filtered.device_keys.emplace(device_id, device_keys);
+    }
+
+    if (filtered.device_keys.empty())
+        return std::nullopt;
+
+    return filtered;
+}
+
+DeviceVerificationUpdatePlan
+planDeviceVerificationUpdate(DeviceChange change,
+                             const std::string &user_id,
+                             const std::string &local_user,
+                             DeviceWriteResult writeResult,
+                             const std::map<std::string, VerificationStatus> &cachedStatuses)
+{
+    DeviceVerificationUpdatePlan plan;
+
+    if (change == DeviceChange::Verify && writeResult == DeviceWriteResult::AlreadyVerified) {
+        plan.skip = true;
+        return plan;
+    }
+
+    const bool isLocal    = user_id == local_user;
+    plan.clearAllStatuses = isLocal;
+
+    if (isLocal) {
+        if (change == DeviceChange::Unverify) {
+            // Unverify keeps the unique local user even if its status was not cached.
+            for (const auto &[user, status] : cachedStatuses) {
+                (void)status;
+                plan.usersToNotify.push_back(user);
+            }
+            plan.usersToNotify.push_back(user_id);
+        } else {
+            for (const auto &[user, status] : cachedStatuses) {
+                (void)status;
+                plan.usersToNotify.push_back(user);
+            }
+        }
+    } else {
+        plan.usersToNotify.push_back(user_id);
+    }
+
+    std::set<std::string> seen;
+    for (const auto &user : plan.usersToNotify) {
+        if (seen.insert(user).second)
+            plan.usersToPrecompute.push_back(user);
+    }
+
+    return plan;
 }
 
 }
