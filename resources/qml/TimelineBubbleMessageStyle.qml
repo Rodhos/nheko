@@ -361,7 +361,7 @@ TimelineEvent {
             blocking: false
             onHoveredChanged: () => {
                 if (!Settings.mobileMode && hovered) {
-                    if (!messageActions.hovered) {
+                    if (messageActions.attached !== wrapper) {
                         messageActions.model = wrapper;
                         messageActions.attached = wrapper;
                     }
