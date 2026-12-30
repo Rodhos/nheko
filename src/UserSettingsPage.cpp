@@ -2184,6 +2184,9 @@ UserSettingsModel::importSessionKeys()
     try {
         auto sessions = mtx::crypto::decrypt_exported_sessions(payload, password.toStdString());
         cache::importSessionKeys(std::move(sessions));
+        QMessageBox::information(nullptr,
+                                 tr("Session keys imported"),
+                                 tr("Session keys were imported successfully."));
     } catch (const std::exception &e) {
         QMessageBox::warning(nullptr, tr("Error"), e.what());
     }

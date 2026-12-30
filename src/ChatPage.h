@@ -205,6 +205,7 @@ private:
 
     QTimer connectivityTimer_;
     std::atomic_bool isConnected_;
+    std::atomic_bool loggingOut_{false};
 
     // Global user settings.
     QSharedPointer<UserSettings> userSettings_;

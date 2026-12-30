@@ -40,6 +40,24 @@ static constexpr int CHECK_CONNECTIVITY_INTERVAL = 15'000;
 static constexpr int RETRY_TIMEOUT               = 5'000;
 static constexpr size_t MAX_ONETIME_KEYS         = 50;
 
+namespace {
+QString
+describeClientError(const mtx::http::ClientError &err)
+{
+    if (!err.matrix_error.error.empty())
+        return QString::fromStdString(err.matrix_error.error);
+    if (!err.parse_error.empty())
+        return QString::fromStdString(err.parse_error);
+    if (err.status_code != 0)
+        return QString::number(err.status_code);
+    if (err.error_code != 0) {
+        if (const auto *networkError = err.error_code_string(); networkError && *networkError)
+            return QString::fromUtf8(networkError);
+    }
+    return ChatPage::tr("Unknown error");
+}
+}
+
 ChatPage::ChatPage(QSharedPointer<UserSettings> userSettings, QObject *parent)
   : QObject(parent)
   , isConnected_(true)
@@ -431,6 +449,7 @@ ChatPage::ChatPage(QSharedPointer<UserSettings> userSettings, QObject *parent)
 void
 ChatPage::logout()
 {
+    loggingOut_ = true;
     resetUI();
     deleteConfigs();
 
@@ -441,7 +460,12 @@ ChatPage::logout()
 void
 ChatPage::dropToLoginPage(const QString &msg)
 {
-    nhlog::ui()->info("dropping to the login page: {}", msg.toStdString());
+    if (loggingOut_)
+        return;
+    loggingOut_ = true;
+
+    const auto reason = msg.isEmpty() ? tr("Unknown error") : msg;
+    nhlog::ui()->info("dropping to the login page: {}", reason.toStdString());
 
     http::client()->shutdown();
     connectivityTimer_.stop();
@@ -453,7 +477,7 @@ ChatPage::dropToLoginPage(const QString &msg)
          "think this is a mistake, you can close Nheko instead to possibly recover your encryption "
          "keys. After you have been dropped to the login page, you can sign in again using your "
          "usual methods.")
-        .arg(msg),
+        .arg(reason),
       QMessageBox::StandardButton::Close | QMessageBox::StandardButton::Ok,
       QMessageBox::StandardButton::Ok);
     if (btn == QMessageBox::StandardButton::Close) {
@@ -464,7 +488,7 @@ ChatPage::dropToLoginPage(const QString &msg)
     resetUI();
     deleteConfigs();
 
-    emit showLoginPage(msg);
+    emit showLoginPage(reason);
 }
 
 void
@@ -501,6 +525,8 @@ ChatPage::bootstrap(QString userid, QString homeserver, QString token)
 {
     using namespace mtx::identifiers;
 
+    loggingOut_ = false;
+
     try {
         http::client()->set_user(parse<User>(userid.toStdString()));
     } catch (const std::invalid_argument &) {
@@ -520,6 +546,9 @@ ChatPage::bootstrap(QString userid, QString homeserver, QString token)
         cache::init(userid);
 
         connect(cache::client(), &Cache::databaseReady, this, [this]() {
+            if (loggingOut_)
+                return;
+
             nhlog::db()->info("database ready");
 
             const bool isInitialized = cache::isInitialized();
@@ -670,6 +699,8 @@ ChatPage::tryInitialSync()
       olm::client()->create_upload_keys_request(),
       utils::onGuiThread(
         this, [](ChatPage *self, const mtx::responses::UploadKeys &res, mtx::http::RequestErr err) {
+            if (self->loggingOut_)
+                return;
             if (err) {
                 const int status_code = static_cast<int>(err->status_code);
 
@@ -716,11 +747,14 @@ ChatPage::startInitialSync()
       opts,
       utils::onGuiThread(
         this, [](ChatPage *self, const mtx::responses::Sync &res, mtx::http::RequestErr err) {
+            if (self->loggingOut_)
+                return;
+
             // TODO: Initial Sync should include mentions as well...
 
             if (err) {
-                const auto error      = QString::fromStdString(err->matrix_error.error);
-                const auto msg        = tr("Please try to login again: %1").arg(error);
+                const auto msg =
+                  tr("Please try to login again: %1").arg(describeClientError(*err));
                 const auto err_code   = mtx::errors::to_string(err->matrix_error.errcode);
                 const int status_code = static_cast<int>(err->status_code);
 
@@ -904,9 +938,11 @@ ChatPage::trySync()
         this,
         [since =
            opts.since](ChatPage *self, const mtx::responses::Sync &res, mtx::http::RequestErr err) {
+            if (self->loggingOut_)
+                return;
+
             if (err) {
-                const auto error = QString::fromStdString(err->matrix_error.error);
-                const auto msg   = tr("Please try to login again: %1").arg(error);
+                const auto msg = tr("Please try to login again: %1").arg(describeClientError(*err));
 
                 if ((http::is_logged_in() &&
                      (err->matrix_error.errcode == mtx::errors::ErrorCode::M_UNKNOWN_TOKEN ||
@@ -1459,11 +1495,14 @@ ChatPage::getBackupVersion()
 void
 ChatPage::initiateLogout()
 {
+    loggingOut_ = true;
     http::client()->logout(utils::onGuiThread(
       this, [](ChatPage *self, const mtx::responses::Logout &, mtx::http::RequestErr err) {
           if (err) {
+              self->loggingOut_ = false;
               // TODO: handle special errors
               emit self->contentLoaded();
+              emit self->trySyncCb();
               nhlog::net()->warn("failed to logout: {}", err);
               return;
           }
