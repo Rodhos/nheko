@@ -80,6 +80,11 @@ public:
                                       const QString &eventId,
                                       double originalWidth,
                                       double proportionalHeight);
+    Q_INVOKABLE void openVideoOverlay(TimelineModel *room,
+                                      const QString &mxcUrl,
+                                      const QString &eventId,
+                                      double originalWidth,
+                                      double proportionalHeight);
     Q_INVOKABLE void openImagePackSettings(QString roomid);
     Q_INVOKABLE void saveMedia(QString mxcUrl);
     Q_INVOKABLE void copyImage(const QString &mxcUrl) const;
@@ -114,6 +119,11 @@ signals:
     void showImagePackSettings(TimelineModel *room, ImagePackListModel *packlist);
     void openLeaveRoomDialog(QString roomid, QString reason = "");
     void showImageOverlay(TimelineModel *room,
+                          QString eventId,
+                          QString url,
+                          double originalWidth,
+                          double proportionalHeight);
+    void showVideoOverlay(TimelineModel *room,
                           QString eventId,
                           QString url,
                           double originalWidth,

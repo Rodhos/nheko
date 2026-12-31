@@ -331,6 +331,20 @@ TimelineViewManager::openImageOverlay(TimelineModel *room,
 }
 
 void
+TimelineViewManager::openVideoOverlay(TimelineModel *room,
+                                      const QString &mxcUrl,
+                                      const QString &eventId,
+                                      double originalWidth,
+                                      double proportionalHeight)
+{
+    if (!room || eventId.isEmpty() || !media_url::isValidMxcUri(mxcUrl)) {
+        return;
+    }
+
+    emit showVideoOverlay(room, eventId, mxcUrl, originalWidth, proportionalHeight);
+}
+
+void
 TimelineViewManager::openImagePackSettings(QString roomid)
 {
     auto room  = rooms_->getRoomById(roomid).get();

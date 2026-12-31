@@ -251,7 +251,7 @@ Pane {
                 console.error("Failed to create component: " + component.errorString());
             }
         }
-        function onShowImageOverlay(room, eventId, url, originalWidth, proportionalHeight) {
+        function showMediaOverlay(room, eventId, url, originalWidth, proportionalHeight, isVideo) {
             var component = Qt.createComponent("qrc:/resources/qml/dialogs/ImageOverlay.qml");
             if (component.status == Component.Ready) {
                 var dialog = component.createObject(timelineRoot, {
@@ -259,13 +259,20 @@ Pane {
                         "eventId": eventId,
                         "url": url,
                         "originalWidth": originalWidth ?? 0,
-                        "proportionalHeight": proportionalHeight ?? 0
+                        "proportionalHeight": proportionalHeight ?? 0,
+                        "isVideo": isVideo
                     });
                 dialog.showFullScreen();
                 destroyOnClose(dialog);
             } else {
                 console.error("Failed to create component: " + component.errorString());
             }
+        }
+        function onShowImageOverlay(room, eventId, url, originalWidth, proportionalHeight) {
+            showMediaOverlay(room, eventId, url, originalWidth, proportionalHeight, false);
+        }
+        function onShowVideoOverlay(room, eventId, url, originalWidth, proportionalHeight) {
+            showMediaOverlay(room, eventId, url, originalWidth, proportionalHeight, true);
         }
         function onShowImagePackSettings(room, packlist) {
             var component = Qt.createComponent("qrc:/resources/qml/dialogs/ImagePackSettingsDialog.qml");

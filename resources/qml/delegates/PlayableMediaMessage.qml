@@ -53,6 +53,7 @@ Item {
         height: parent.height - fileInfoLabel.height
 
         TapHandler {
+            enabled: content.type == MtxEvent.AudioMessage
             onTapped: Settings.openVideoExternal ? room.openMedia(eventId) : mediaControls.showControls()
         }
 
@@ -62,6 +63,18 @@ Item {
             source: Nheko.mxcImageUrl(content.thumbnailUrl, "?scale" + (thumbnailEncryption !== "" ? "&" + thumbnailEncryption : "")) || ("image://colorimage/:/icons/icons/ui/video-file.svg?" + palette.windowText)
             asynchronous: true
             fillMode: Image.PreserveAspectFit
+
+            TapHandler {
+                acceptedButtons: Qt.LeftButton
+                onTapped: {
+                    if (Settings.openVideoExternal) {
+                        room.openMedia(content.eventId);
+                    } else {
+                        mxcmedia.pause();
+                        TimelineManager.openVideoOverlay(room, content.url, content.eventId, content.originalWidth, content.proportionalHeight);
+                    }
+                }
+            }
 
             VideoOutput {
                 id: videoOutput
